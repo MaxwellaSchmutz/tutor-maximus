@@ -26,7 +26,7 @@ from .conversation import Conversation
 from .context_upload import ContextUploads, create_context_router
 from .source_digest import SourceDigests
 from .source_practice import create_source_practice_router
-from .phone_photo import PhonePhotos
+from .phone_photo import PhonePhotos, hosted_router
 
 
 def body_fields(body, allowed, required=()):
@@ -57,7 +57,7 @@ def create_app(root=None, ai_override=None):
     # Recover operations interrupted by a process restart; originals remain immutable.
     store.execute("UPDATE attempts SET status='vision_failed' WHERE status='vision_running'")
     store.execute("UPDATE attempts SET status='grade_failed' WHERE status='grading'")
-    phone_photos=PhonePhotos()
+    phone_photos=PhonePhotos(hosted_origin=config.ORIGIN)
     @asynccontextmanager
     async def lifespan(_app):
         try:yield
@@ -72,6 +72,7 @@ def create_app(root=None, ai_override=None):
     app.state.source_digests=source_digests
     app.include_router(create_context_router(store, uploads=context_uploads))
     app.include_router(create_source_practice_router(conversation,sources))
+    app.include_router(hosted_router(phone_photos))
     app.state.phone_photos=phone_photos
     @app.get('/api/courses/{course_id}/source-digests')
     def digest_status(course_id:str):
@@ -520,7 +521,6 @@ def create_app(root=None, ai_override=None):
     def conversation_photo_start(course_id: str,session_id: str,body: dict):
         body_fields(body,['context_id'],['context_id'])
         row=conversation.row(session_id,course_id)
-        if config.ORIGIN:raise HTTPException(409,'Phone upload is available in the local workspace.')
         context=body.get('context_id')
         if row['status']!='active' or row['state'].get('pending') or not isinstance(context,str) or context!=row['state'].get('context_id'):
             raise HTTPException(409,'Open the current conversation before starting a phone transfer.')
@@ -571,8 +571,6 @@ def create_app(root=None, ai_override=None):
         body_fields(body,['question_id'],['question_id'])
         if not isinstance(body['question_id'],str) or len(body['question_id'])>200:
             raise HTTPException(422,'The current question is invalid.')
-        if config.ORIGIN:
-            raise HTTPException(409,'Phone photo upload is available in the local workspace. Use the photo picker for a hosted workspace.')
         session=study.session(session_id,course_id)
         question=study.current(session)
         if session['status']!='active' or session['state'].get('paused') or not question or question['id']!=body['question_id']:

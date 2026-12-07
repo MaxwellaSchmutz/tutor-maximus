@@ -16,6 +16,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from fastapi import APIRouter, HTTPException, Request, Response
+
 from PIL import Image, UnidentifiedImageError
 
 
@@ -32,7 +34,7 @@ const token=decodeURIComponent(location.hash.slice(1))||sessionStorage.getItem('
 const ids=JSON.parse(sessionStorage.getItem('phone-upload-ids')||'{}');
 function uploadId(file,index){const key=[file.name,file.size,file.lastModified,index].join(':');if(!ids[key]){ids[key]=crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+index+'-'+Math.random().toString(36).slice(2);sessionStorage.setItem('phone-upload-ids',JSON.stringify(ids))}return ids[key]}
 function compress(file){return new Promise((resolve,reject)=>{if(file.type&&!file.type.startsWith('image/'))return reject(new Error('Choose a photo or image.'));const img=new Image(),url=URL.createObjectURL(file);img.onload=()=>{try{const scale=Math.min(1,1800/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.width*scale));c.height=Math.max(1,Math.round(img.height*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(b=>b?resolve(b):reject(new Error('Could not read that photo.')),'image/jpeg',.9);}catch(e){reject(new Error('Could not read that photo.'));}finally{URL.revokeObjectURL(url)}};img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('This photo format could not be read. Try JPEG or PNG, or take a new photo.'))};img.src=url})}
-button.onclick=async()=>{const files=[...input.files];if(!token){status.textContent='This link is incomplete. Scan a new code on your computer.';return}if(!files.length||files.length>3){status.textContent='Choose one to three photos.';return}button.disabled=true;try{for(let i=0;i<files.length;i++){status.textContent='Sending page '+(i+1)+' of '+files.length+'…';const blob=await compress(files[i]);const id=uploadId(files[i],i);const response=await fetch('/upload',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Upload-Token':token,'X-Upload-Id':id},body:blob,credentials:'omit',cache:'no-store'});if(!response.ok){const info=await response.json().catch(()=>({}));throw new Error(info.detail||'The photo could not be sent.')} }status.textContent='Sent. Keep your original photos until they appear on your computer.';input.value=''}catch(e){status.textContent=e.message||'Connection lost. Return to your computer and scan a new code if needed.'}finally{button.disabled=false}};
+button.onclick=async()=>{const files=[...input.files];if(!token){status.textContent='This link is incomplete. Scan a new code on your computer.';return}if(!files.length||files.length>3){status.textContent='Choose one to three photos.';return}button.disabled=true;try{for(let i=0;i<files.length;i++){status.textContent='Sending page '+(i+1)+' of '+files.length+'…';const blob=await compress(files[i]);const id=uploadId(files[i],i);const response=await fetch('upload',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Upload-Token':token,'X-Upload-Id':id},body:blob,credentials:'omit',cache:'no-store'});if(!response.ok){const info=await response.json().catch(()=>({}));throw new Error(info.detail||'The photo could not be sent.')} }status.textContent='Sent. Keep your original photos until they appear on your computer.';input.value=''}catch(e){status.textContent=e.message||'Connection lost. Return to your computer and scan a new code if needed.'}finally{button.disabled=false}};
 </script></body></html>'''.encode('utf-8')
 
 
@@ -50,8 +52,13 @@ def local_ipv4():
     raise RuntimeError('No private local network address is available. Connect this computer and your phone to the same Wi-Fi and try again.')
 
 
+# The hosted page loads the same script as the LAN page under the app's CSP.
+_page_head, _, _page_tail = PHONE_PAGE.partition(b"<script>")
+PHONE_SCRIPT, _, _page_end = _page_tail.partition(b"</script>")
+HOSTED_PAGE = _page_head + b'<script src="/phone/client.js"></script>' + _page_end
+
 class Transfer:
-    def __init__(self, course_id, session_id, question_id, address, ttl=TTL_SECONDS):
+    def __init__(self, course_id, session_id, question_id, address, ttl=TTL_SECONDS, hosted_origin=None):
         self.id = secrets.token_urlsafe(24)
         self.token = secrets.token_urlsafe(32)
         self.course_id, self.session_id, self.question_id = course_id, session_id, question_id
@@ -60,6 +67,12 @@ class Transfer:
         self._done = threading.Event()
         self._photos = []
         self._seen = {}
+        self._server = None
+        if hosted_origin:
+            self.origin = hosted_origin
+            self.url = f"{hosted_origin}/phone/{self.id}/#{self.token}"
+            threading.Thread(target=self._expire, args=(ttl,), daemon=True).start()
+            return
         transfer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -92,42 +105,12 @@ class Transfer:
             def do_POST(self):
                 if self.path != '/upload' or transfer.closed:
                     return self.respond(404, b'{"detail":"This link is unavailable."}')
-                origin=self.headers.get('Origin','')
-                if origin and origin != transfer.origin:
-                    return self.respond(403, b'{"detail":"This request is not from the upload page."}')
-                supplied=self.headers.get('X-Upload-Token','')
-                if not hmac.compare_digest(supplied,transfer.token):
-                    return self.respond(403, b'{"detail":"Scan the code again to send photos."}')
-                request_id=self.headers.get('X-Upload-Id','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',request_id):
-                    return self.respond(400,b'{"detail":"The photo request is invalid."}')
-                raw_length=self.headers.get('Content-Length','')
-                if not raw_length.isdigit() or int(raw_length)<1 or int(raw_length)>MAX_PHOTO_BYTES:
-                    return self.respond(413,b'{"detail":"Each photo must be under 10 MB."}')
-                ctype=self.headers.get('Content-Type','').lower().split(';',1)[0]
-                if ctype not in ('image/jpeg','image/png'):
-                    return self.respond(415,b'{"detail":"Choose a JPEG or PNG image."}')
                 try:
-                    raw=self.rfile.read(int(raw_length))
-                    if len(raw)!=int(raw_length):raise ValueError('incomplete')
-                    with Image.open(io.BytesIO(raw)) as image:
-                        if image.format not in ('JPEG','PNG') or image.width*image.height>MAX_PIXELS:
-                            raise ValueError('invalid image')
-                        if ctype != {'JPEG':'image/jpeg','PNG':'image/png'}[image.format]:raise ValueError('invalid type')
-                        image.verify()
-                except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
-                    return self.respond(400,b'{"detail":"This image could not be read."}')
-                digest=hashlib.sha256(raw).hexdigest()
-                with transfer._lock:
-                    if transfer.closed:return self.respond(410,b'{"detail":"This transfer expired."}')
-                    existing=transfer._seen.get(request_id)
-                    if existing:
-                        if existing!=digest:return self.respond(409,b'{"detail":"This photo request was already used."}')
-                        return self.respond(200,b'{"ok":true}')
-                    if len(transfer._photos)>=MAX_PHOTOS:
-                        return self.respond(409,b'{"detail":"This transfer already has three pages."}')
-                    transfer._seen[request_id]=digest
-                    transfer._photos.append({'id':request_id,'data_url':'data:'+ctype+';base64,'+base64.b64encode(raw).decode('ascii')})
+                    request_id, ctype, length = transfer.check_headers(self.headers)
+                    transfer.receive(request_id, ctype, length, self.rfile.read(length))
+                except HTTPException as exc:
+                    import json
+                    return self.respond(exc.status_code, json.dumps({"detail":exc.detail}).encode())
                 self.respond(200,b'{"ok":true}')
 
         self._server = ThreadingHTTPServer((address,0),Handler)
@@ -138,6 +121,50 @@ class Transfer:
         threading.Thread(target=self._server.serve_forever,kwargs={'poll_interval':.2},daemon=True).start()
         threading.Thread(target=self._expire,args=(ttl,),daemon=True).start()
 
+    def check_headers(self, headers):
+        origin = headers.get('Origin', '')
+        if origin and origin != self.origin:
+            raise HTTPException(403, 'This request is not from the upload page.')
+        supplied = headers.get('X-Upload-Token', '')
+        if not supplied.isascii() or not hmac.compare_digest(supplied, self.token):
+            raise HTTPException(403, 'Scan the code again to send photos.')
+        request_id = headers.get('X-Upload-Id', '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}', request_id):
+            raise HTTPException(400, 'The photo request is invalid.')
+        raw_length = headers.get('Content-Length', '')
+        if not re.fullmatch(r'[0-9]{1,9}', raw_length) or not 1 <= int(raw_length) <= MAX_PHOTO_BYTES:
+            raise HTTPException(413, 'Each photo must be under 10 MB.')
+        ctype = headers.get('Content-Type', '').lower().split(';', 1)[0]
+        if ctype not in ('image/jpeg','image/png'):
+            raise HTTPException(415, 'Choose a JPEG or PNG image.')
+        return request_id, ctype, int(raw_length)
+
+    def receive(self, request_id, ctype, length, raw):
+        try:
+            if len(raw) != length:
+                raise ValueError('incomplete')
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.format not in ('JPEG','PNG') or image.width * image.height > MAX_PIXELS:
+                    raise ValueError('invalid image')
+                if ctype != {'JPEG':'image/jpeg','PNG':'image/png'}[image.format]:
+                    raise ValueError('invalid type')
+                image.verify()
+        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
+            raise HTTPException(400, 'This image could not be read.') from None
+        digest = hashlib.sha256(raw).hexdigest()
+        with self._lock:
+            if self.closed:
+                raise HTTPException(410, 'This transfer expired.')
+            existing = self._seen.get(request_id)
+            if existing:
+                if existing != digest:
+                    raise HTTPException(409, 'This photo request was already used.')
+                return
+            if len(self._photos) >= MAX_PHOTOS:
+                raise HTTPException(409, 'This transfer already has three pages.')
+            self._seen[request_id] = digest
+            self._photos.append({'id':request_id,'data_url':'data:'+ctype+';base64,'+base64.b64encode(raw).decode('ascii')})
+
     @property
     def closed(self):
         return self._done.is_set() or time.time() >= self.expires_at
@@ -145,8 +172,9 @@ class Transfer:
     def _expire(self,ttl):
         self._done.wait(ttl)
         self.close()
-        self._server.shutdown()
-        self._server.server_close()
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
 
     def close(self):
         self._done.set()
@@ -159,7 +187,8 @@ class Transfer:
 
 
 class PhonePhotos:
-    def __init__(self, address_resolver=local_ipv4):
+    def __init__(self, address_resolver=local_ipv4, hosted_origin=None):
+        self.hosted_origin=hosted_origin
         self.resolve=address_resolver
         self._lock=threading.Lock()
         self._transfers={}
@@ -168,7 +197,10 @@ class PhonePhotos:
         with self._lock:
             self._transfers={k:v for k,v in self._transfers.items() if not v.closed}
             if len(self._transfers)>=5:raise RuntimeError('Close an existing phone transfer before opening another.')
-            transfer=Transfer(course_id,session_id,question_id,self.resolve())
+            if self.hosted_origin and not self.hosted_origin.startswith('https://'):
+                raise RuntimeError('Hosted phone uploads require an HTTPS public origin.')
+            address = None if self.hosted_origin else self.resolve()
+            transfer=Transfer(course_id,session_id,question_id,address,hosted_origin=self.hosted_origin)
             self._transfers[transfer.id]=transfer
             return {'transfer_id':transfer.id,'url':transfer.url,'expires_at':transfer.expires_at}
 
@@ -181,3 +213,37 @@ class PhonePhotos:
     def close_all(self):
         with self._lock:transfers=list(self._transfers.values());self._transfers.clear()
         for transfer in transfers:transfer.close()
+
+    def hosted_transfer(self, transfer_id):
+        with self._lock:
+            transfer=self._transfers.get(transfer_id)
+        if not self.hosted_origin or not transfer or transfer.closed:
+            raise HTTPException(404, 'This link is unavailable.')
+        return transfer
+
+
+def hosted_router(manager):
+    router = APIRouter(prefix='/phone')
+
+    @router.get('/client.js')
+    def client_script():
+        return Response(PHONE_SCRIPT, media_type='text/javascript')
+
+    @router.get('/{transfer_id}/')
+    def landing(transfer_id: str):
+        manager.hosted_transfer(transfer_id)
+        return Response(HOSTED_PAGE, media_type='text/html')
+
+    @router.post('/{transfer_id}/upload')
+    async def upload(transfer_id: str, request: Request):
+        transfer = manager.hosted_transfer(transfer_id)
+        request_id, ctype, length = transfer.check_headers(request.headers)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > length:
+                raise HTTPException(413, 'The image exceeds the declared size.')
+            body.extend(chunk)
+        transfer.receive(request_id, ctype, length, body)
+        return {'ok':True}
+
+    return router

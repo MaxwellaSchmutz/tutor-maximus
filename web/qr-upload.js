@@ -33,7 +33,7 @@ export async function openPhonePhoto({courseId,sessionId,questionId,api,onPhotos
   dialog.innerHTML=`<div class="phone-photo-card">
     <div class="phone-photo-heading"><div><span class="phone-photo-eyebrow">Phone to workspace</span><h2 id="phone-photo-title">Add a photo from your phone</h2></div><button type="button" class="phone-photo-close" aria-label="Close phone photo upload">×</button></div>
     <p>Scan the code with your phone’s camera. Keep this window open while you take or choose photos.</p>
-    <p class="phone-photo-network">Your phone and computer need to be on the same Wi-Fi network.</p>
+    <p class="phone-photo-network" hidden>Your phone and computer need to be on the same Wi-Fi network.</p>
     <div class="phone-photo-qr-wrap"><canvas class="phone-photo-qr" role="img" aria-label="QR code for the temporary phone photo upload" hidden></canvas><span class="phone-photo-loading">Preparing your code…</span></div>
     <p class="phone-photo-status" role="status" aria-live="polite">Connecting…</p>
     <details class="phone-photo-copy" hidden><summary>Can’t scan? Copy the temporary link</summary><label>Temporary upload link<input readonly aria-label="Temporary phone upload link"></label><button type="button" class="phone-photo-copy-button">Copy link</button><p>Open this link on your phone. Anyone with it can send photos until it expires.</p></details>
@@ -80,6 +80,7 @@ export async function openPhonePhoto({courseId,sessionId,questionId,api,onPhotos
     if(stopped){await closeTransfer();return;}
     if(!canReceive())throw new Error('The question changed. Close this window and open a new code.');
     if(typeof transfer.url!=='string'||!/^https?:\/\//i.test(transfer.url)||!transfer.transfer_id)throw new Error('The phone link could not be prepared. Try again.');
+    dialog.querySelector('.phone-photo-network').hidden=new URL(transfer.url).protocol==='https:';
     saveTransfer();drawCode(canvas,transfer.url);
     canvas.hidden=false;loading.hidden=true;copy.hidden=false;linkInput.value=transfer.url;
     say('Ready to scan. Photos will appear in your response.');

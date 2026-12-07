@@ -54,3 +54,5 @@
 !/deploy/tutor-update.service
 !/deploy/tutor-update.timer
 !/deploy/OPERATIONS.md
+!/tests/test_hosted_phone.py
+!/docs/Tutor-Maximus-System-Design.docx
