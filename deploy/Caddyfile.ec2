@@ -1,10 +1,18 @@
 tutor.rexmaximus.click {
     encode gzip
     redir /asia /asia/ 308
+    redir /asia/materials /asia/materials/ 308
+
+    @python path /asia/*
+    basicauth @python {
+        asia {$ASIA_HASH}
+    }
+
+    handle_path /asia/materials/* {
+        root * /opt/tutor/materials/Asias_class
+        file_server browse
+    }
     handle_path /asia/* {
-        basicauth {
-            asia {$ASIA_HASH}
-        }
         reverse_proxy 127.0.0.1:8766
     }
     handle {

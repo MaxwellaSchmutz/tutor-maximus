@@ -34,7 +34,7 @@ Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127
 
 ## Production and maintenance
 
-The production target is tutor.rexmaximus.click on a dedicated EC2 t3.micro. Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
+The proof tutor and Python tutor share a dedicated EC2 t3.micro. [Proof workspace](https://tutor.rexmaximus.click/) ? [Python workspace](https://tutor.rexmaximus.click/asia/) ? [Authenticated course materials](https://tutor.rexmaximus.click/asia/materials/). Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
 
 Use the local checkout to workshop a change, run its checks, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
 
