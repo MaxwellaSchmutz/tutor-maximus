@@ -14,6 +14,9 @@ Use Python 3.14. Create a virtual environment, activate it, and install the proj
 
 ~~~sh
 python -m venv .venv
+# Windows PowerShell
+.venv/Scripts/Activate.ps1
+# Linux or macOS: source .venv/bin/activate
 python -m pip install -r requirements.txt
 ~~~
 
@@ -24,21 +27,24 @@ python app.py
 python asia_tutor.py
 ~~~
 
-For the public provider-adapter tests, install requirements-dev.txt in the same environment and run:
+The public tests exercise the provider adapter and secure phone uploads.
 
 ~~~sh
-python -m pytest tests/test_ai_adapter.py -q
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
 ~~~
 
 Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127.0.0.1:8766. A fresh installation creates its own databases. Add authorized study materials through the proof tutor’s interface.
 
 ## Production and maintenance
 
-The proof tutor and Python tutor share a dedicated EC2 t3.micro. [Proof workspace](https://tutor.rexmaximus.click/) ? [Python workspace](https://tutor.rexmaximus.click/asia/) ? [Authenticated course materials](https://tutor.rexmaximus.click/asia/materials/). Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
+The proof tutor and Python tutor share a dedicated EC2 t3.micro. [Proof workspace](https://tutor.rexmaximus.click/) | [Python workspace](https://tutor.rexmaximus.click/asia/) | [Authenticated course materials](https://tutor.rexmaximus.click/asia/materials/). Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
 
-Use the local checkout to workshop a change, run its checks, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
+Use the local checkout to workshop a change, run the public tests with python -m pytest tests -q, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
 
 The project research covers likelihoods, learning transitions, forgetting, calibration and validation. [Bayesian learning research](docs/BAYESIAN-LEARNING.md).
+
+The architecture document describes the two workspaces, request lifecycle, evidence contracts, failure behavior and operating assumptions. [System design](docs/Tutor-Maximus-System-Design.docx).
 
 ## Third-party software
 
