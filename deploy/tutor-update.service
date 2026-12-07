@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy reviewed Tutor Maximus main branch
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tutor/repo
+ExecStart=/bin/sh /opt/tutor/repo/deploy/update.sh
+TimeoutStartSec=40min
+UMask=0077

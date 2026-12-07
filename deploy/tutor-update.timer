@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a Tutor Maximus release every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=tutor-update.service
+
+[Install]
+WantedBy=timers.target

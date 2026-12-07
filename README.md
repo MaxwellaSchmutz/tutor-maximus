@@ -36,7 +36,9 @@ Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127
 
 The production target is tutor.rexmaximus.click on a dedicated EC2 t3.micro. Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
 
-Use the local checkout to workshop a change, run its checks, commit the reviewed source and push to main. Deploy from the EC2 checkout using the release instructions in deploy. Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
+Use the local checkout to workshop a change, run its checks, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
+
+The project research covers likelihoods, learning transitions, forgetting, calibration and validation. [Bayesian learning research](docs/BAYESIAN-LEARNING.md).
 
 ## Third-party software
 
