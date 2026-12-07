@@ -46,3 +46,5 @@
 !/deploy/compose.production.yaml
 !/docs/
 !/docs/BAYESIAN-LEARNING.md
+!/tests/
+!/tests/test_ai_adapter.py

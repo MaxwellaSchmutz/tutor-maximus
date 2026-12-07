@@ -1,4 +1,4 @@
-﻿# Tutor Maximus
+# Tutor Maximus
 
 Tutor Maximus is a personal study workspace for proof writing and introductory Python. Its purpose is to help a learner solve unfamiliar problems independently and revisit those skills after a delay. The proof tutor follows a saved line of reasoning. The Python tutor reads a learner’s pseudocode and Python separately so a missing colon can be addressed while preserving a correct algorithm.
 
@@ -22,6 +22,12 @@ Copy .env.example to .env and set DEEPSEEK_API_KEY. Run the proof app and Python
 ~~~sh
 python app.py
 python asia_tutor.py
+~~~
+
+For the public provider-adapter tests, install requirements-dev.txt in the same environment and run:
+
+~~~sh
+python -m pytest tests/test_ai_adapter.py -q
 ~~~
 
 Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127.0.0.1:8766. A fresh installation creates its own databases. Add authorized study materials through the proof tutor’s interface.
