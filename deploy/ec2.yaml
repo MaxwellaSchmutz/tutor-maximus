@@ -1,0 +1,25 @@
+services:
+  math:
+    build: ..
+    image: tutor-maximus:release
+    env_file: /opt/tutor/service.env
+    restart: unless-stopped
+    ports: ["127.0.0.1:8765:8765"]
+    volumes:
+      - /opt/tutor/data:/app/data
+      - /opt/tutor/materials/290:/app/290:ro
+      - /opt/tutor/materials/example:/app/example:ro
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  python:
+    image: tutor-maximus:release
+    command: ["uvicorn", "asia_tutor:app", "--host", "0.0.0.0", "--port", "8766"]
+    restart: unless-stopped
+    env_file: /opt/tutor/asia.env
+    volumes:
+      - /opt/tutor/python-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/state', timeout=4)"]
+    ports: ["127.0.0.1:8766:8766"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]

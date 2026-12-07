@@ -48,3 +48,9 @@
 !/docs/BAYESIAN-LEARNING.md
 !/tests/
 !/tests/test_ai_adapter.py
+!/deploy/update.sh
+!/deploy/ec2.yaml
+!/deploy/Caddyfile.ec2
+!/deploy/tutor-update.service
+!/deploy/tutor-update.timer
+!/deploy/OPERATIONS.md

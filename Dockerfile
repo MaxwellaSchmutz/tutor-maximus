@@ -5,7 +5,7 @@ COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.txt && groupadd -g 10001 tutor && useradd -u 10001 -g tutor -M tutor
 COPY tutor ./tutor
 COPY web ./web
-COPY app.py policy.json policy_reference.py learning_reference.py ./
+COPY asia_tutor.py asia_tutor.html app.py policy.json policy_reference.py learning_reference.py ./
 RUN mkdir /app/data && chown -R tutor:tutor /app
 USER tutor
 EXPOSE 8765

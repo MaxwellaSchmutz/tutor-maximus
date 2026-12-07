@@ -1,0 +1,13 @@
+tutor.rexmaximus.click {
+    encode gzip
+    redir /asia /asia/ 308
+    handle_path /asia/* {
+        basicauth {
+            asia {$ASIA_HASH}
+        }
+        reverse_proxy 127.0.0.1:8766
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8765
+    }
+}
