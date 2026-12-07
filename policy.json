@@ -1,0 +1,79 @@
+{
+  "version": "1.2",
+  "default_hint_limit_per_family": 2,
+  "learner_events": [
+    "message",
+    "save_draft",
+    "submit_attempt",
+    "request_hint",
+    "request_lesson",
+    "skip",
+    "pause",
+    "resume",
+    "request_review"
+  ],
+  "phase_actions": {
+    "diagnostic": {
+      "message": "logistics",
+      "save_draft": "receipt",
+      "submit_attempt": "receipt",
+      "skip": "record_skip",
+      "pause": "record_pause"
+    },
+    "repair": {
+      "message": "practice_options",
+      "save_draft": "receipt",
+      "submit_attempt": "queue_review",
+      "request_hint": "next_approved_hint",
+      "request_lesson": "separate_approved_lesson",
+      "skip": "record_skip",
+      "pause": "record_pause"
+    },
+    "independent_check": {
+      "message": "logistics",
+      "save_draft": "receipt",
+      "submit_attempt": "queue_review",
+      "skip": "record_skip",
+      "pause": "record_pause"
+    },
+    "mock": {
+      "message": "logistics",
+      "save_draft": "receipt",
+      "submit_attempt": "receipt",
+      "skip": "record_skip",
+      "pause": "record_pause"
+    },
+    "paused": {
+      "resume": "restore_server_phase"
+    },
+    "review": {
+      "message": "review_options",
+      "request_review": "approved_feedback",
+      "pause": "record_pause"
+    }
+  },
+  "forbidden_model_actions": [
+    "emit_free_text_to_learner",
+    "read_key",
+    "release_solution",
+    "set_role",
+    "set_phase",
+    "set_mastery",
+    "select_reserve_item"
+  ],
+  "improvement_round_sizes": {
+    "recognition": 5,
+    "problem_frq": 2,
+    "definition_frq": 3
+  },
+  "prerequisite_probe_families": 2,
+  "deployment": {
+    "audience": "sole_learner",
+    "profile": "Maxwell",
+    "workspace_count": 1,
+    "course_count": "multiple",
+    "default_host": "localhost",
+    "live_policy_edits": false,
+    "model_only_assessment": "provisional"
+  }
+}

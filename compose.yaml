@@ -1,0 +1,23 @@
+services:
+  tutor:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TUTOR_HOST: 0.0.0.0
+      TUTOR_PORT: 8765
+      TUTOR_DATA_DIR: /app/data
+      TUTOR_PASSWORD: ${TUTOR_PASSWORD:?Set a strong TUTOR_PASSWORD in .env for container access}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - tutor-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+volumes:
+  tutor-data:

@@ -1,0 +1,25 @@
+.phone-photo-dialog{border:0;padding:0;background:transparent;max-width:min(94vw,32rem);width:100%;max-height:calc(100dvh - 2rem);color:#213b30}
+.phone-photo-dialog::backdrop{background:rgba(18,36,28,.62)}
+.phone-photo-card{background:#fbfaf6;border:1px solid #d8dfd3;border-radius:20px;padding:1.5rem;box-shadow:0 24px 70px rgba(10,26,17,.24);overflow:auto;max-height:calc(100dvh - 2rem)}
+.phone-photo-heading{display:flex;gap:1rem;align-items:flex-start;justify-content:space-between}
+.phone-photo-heading h2{font-family:Georgia,serif;font-weight:400;font-size:1.7rem;line-height:1.1;margin:.35rem 0 .4rem}
+.phone-photo-eyebrow{font-size:.72rem;letter-spacing:.11em;text-transform:uppercase;font-weight:700;color:#566d59}
+.phone-photo-close{min-width:44px;min-height:44px;border:1px solid #d3dccf;border-radius:10px;background:#fff;color:#284537;font-size:1.55rem;line-height:1;cursor:pointer}
+.phone-photo-card>p{font-size:.91rem;line-height:1.5;margin:.65rem 0;color:#46594c}
+.phone-photo-card .phone-photo-network{font-size:.82rem;margin-bottom:1rem}
+.phone-photo-qr-wrap{display:grid;place-items:center;min-height:242px;padding:12px;background:#fff;border:1px solid #dce3d8;border-radius:14px}
+.phone-photo-qr{display:block;width:min(100%,248px);height:auto;image-rendering:pixelated}
+.phone-photo-qr[hidden],.phone-photo-copy[hidden],.phone-photo-download[hidden]{display:none}
+.phone-photo-loading{font-size:.9rem;color:#647467}
+.phone-photo-card .phone-photo-status{min-height:1.5em;font-weight:600;color:#284b39}
+.phone-photo-copy{font-size:.83rem;color:#304c3b;margin:.75rem 0}
+.phone-photo-copy summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.phone-photo-copy label{display:grid;gap:.35rem;margin:.6rem 0}
+.phone-photo-copy input{width:100%;min-width:0;padding:.7rem;border:1px solid #b7c8b6;border-radius:8px;background:#fff;color:#273f31}
+.phone-photo-copy p{font-size:.78rem;line-height:1.4}
+.phone-photo-copy-button,.phone-photo-download,.phone-photo-finish{min-height:44px;border-radius:9px;padding:.65rem 1rem;font:inherit;font-weight:600;cursor:pointer}
+.phone-photo-copy-button,.phone-photo-download{color:#244937;background:#fff;border:1px solid #aabdac}
+.phone-photo-download{display:block;margin:.75rem 0}
+.phone-photo-finish{color:white;background:#214b38;border:1px solid #214b38;margin-top:.5rem}
+.phone-photo-dialog :focus-visible{outline:3px solid #b78832;outline-offset:3px}
+@media(max-width:430px){.phone-photo-card{padding:1.1rem}.phone-photo-heading h2{font-size:1.45rem}}

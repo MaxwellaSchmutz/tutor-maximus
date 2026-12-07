@@ -1,0 +1,12 @@
+{$TUTOR_DOMAIN} {
+    encode zstd gzip
+    request_body {
+        max_size 32MB
+    }
+    reverse_proxy tutor:8765 {
+        transport http {
+            response_header_timeout 120s
+        }
+    }
+    header Strict-Transport-Security "max-age=31536000"
+}
