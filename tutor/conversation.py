@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import config, math_evidence, registry
+from . import config, explain, kgraph, learner_model, ledger, math_evidence, predict_eval, registry, selector
 from .ai import AIUnavailable, DeepSeek, literal_vision
 from .db import digest, dumps, uid
 from .engine import Engine
@@ -24,7 +24,7 @@ from .history import HistoryNovelty
 from .import_format import normalize_imported
 from .transcript import dialogue, context_report, explicit_daily_goal
 from .older_history import reviewed_dialogue, STATED_GOAL, STATED_SCOPE
-from .goal_report import build_report
+from .goal_report import build_report, estimate_card
 from .materials_state import incomplete_materials
 from .reserved import reference_pages, format_blueprints, signature
 from .sources import relevant_excerpt
@@ -49,7 +49,7 @@ TUTOR_RULES = '''You are a precise, conversational tutor for the learner's real 
 In LEARN, explain intuition then ask at most one focused question; no praise or filler. Accept mathematically sound informal steps. A correct intermediate step gets a short acknowledgement and the next actual step, not a rephrased repeat. Correct-but-incomplete work retains its valid parts: identify the first genuinely missing inference. Never silently repair the learner's proof. If asked why, identify exactly which assumption or definition licenses the step. If asked to write the proof up to the stopping point, write a formal proof through only the last established line and leave the first unresolved inference open. If asked for a thorough explanation, provide one. If the learner says 'I don't know', teach a brief missing concept or use a separate small example, not a blind guess. If confused twice, change the representation. If asked to move on, move on and park the unresolved skill for review.
 When a weakness needs deliberate practice, choose the appropriate one of five recognition questions, three definition recalls, or two written problems; do not automatically run all three rounds. Respect the learner's choice and ask one question at a time. When a condition is removed, identify the precise inference that fails and, when useful, a small concrete example; distinguish a failed proof step from a false theorem.
 Follow the daily plan, but allow the learner to explicitly reorder, park or change it. If a knowledge gap needs a lesson, propose a short teaching-and-practice stop and let the learner choose. During a learning detour keep the exact parent problem and its last established work. Teach the missing idea in a small example, then check understanding. When sound evidence shows understanding, let the learner choose to return or keep practicing; do not silently end the detour. If a return follows an explicit learner request, resume the parent immediately. Never invent a past action or a course requirement. Use only supplied accessed source pages for book-specific claims and citations, and label general knowledge as such. A source page marked visual_unconfirmed has unread diagrams or images: never infer their contents, and acknowledge that the visual portion has not been read when relevant. Cite only by IDs from the supplied citation list. Distinguish assessed, assisted, independent and delayed evidence; one multi-turn proof is one episode. A fluent assisted answer is learning, not independent mastery.
-PROVE and QUIZ: a new task must be statement only, with no method, theorem, example, case, proof obligation or likely obstacle before the learner's attempt. EXAM: provide no correctness signal, hint or grading until explicit submission. HOMEWORK: hints only, never complete the assigned submission. All generated problems must be labeled and distinct from reserved source questions and already encountered independent tasks. Do not quote a private rubric or a saved solution. Never imply that a timer has been monitored without the recorded timer state.'''
+PROVE and QUIZ: a new task must be statement only, with no method, theorem, example, case, proof obligation or likely obstacle before the learner's attempt. EXAM: provide no correctness signal, hint or grading until explicit submission. HOMEWORK: hints only, never complete the assigned submission. All generated problems must be labeled and distinct from reserved source questions and already encountered independent tasks. Do not quote a private rubric or a saved solution. Never imply that a timer has been monitored without the recorded timer state. When recommended_next, open_hypotheses, repeated_error or skill_evidence are supplied they are the application's provisional reading of the learner's record: prefer recommended_next when the learner has not chosen what to do, treat every hypothesis as tentative, and never tell the learner that a skill is mastered or ready because of them.'''
 
 
 def text_field(value, limit=10000, required=False):
@@ -94,6 +94,13 @@ def requests_help(text):
     return bool(re.search(r'\b(?:hint|help|explain|don\W*t know|do not know|idk|show me|teach|copied|following a pattern)\b',text,re.I) or re.match(r'^\s*why\b',text,re.I))
 
 
+def assessment_practice_request(text):
+    """A request to practise on a course assessment problem. It opens the picker; it is never a new daily goal."""
+    assessment=r'(?:assessment|exam|quiz|test|practice test)';task=r'(?:problem|question|exercise)'
+    return bool((re.search(r'\b'+assessment+r'\b.{0,70}\b'+task+r'\b',text,re.I) or re.search(r'\b'+task+r'\b.{0,70}\b'+assessment+r'\b',text,re.I))
+                and re.search(r'\b(?:practice|try|choose|use|work|pick|show|want)\b',text,re.I))
+
+
 def missing_knowledge(text):
     """Identify a reported learning gap without interpreting mathematical negation."""
     patterns=(
@@ -130,6 +137,13 @@ def premature_inverse_conclusion(problem, established, visible):
 
 # Failures of an auxiliary evidence check that leave the reply deliverable. Anything else is a defect and propagates.
 AUXILIARY_ERRORS=(AIUnavailable,KeyError,TypeError,ValueError,AttributeError)
+
+# What a short lesson on a repeated error tag is about, in the learner's words.
+ERROR_TOPICS={'concept':'the idea the problem rests on','strategy':'choosing how to start a proof','logic':'getting from one line to the next',
+    'domain':'which set each object belongs to','quantifiers':'"for every" and "there exists"','direction':'which way an implication runs',
+    'missing_witness':'producing an explicit example or witness','missing_justification':'giving the reason for each step',
+    'presentation':'writing the argument out completely'}
+MINIMAL_HINTS='Minimal hints are on: give the smallest nudge that could unblock the learner, such as one question or the name of the relevant definition. Do not explain or show a step unless the learner asks again after that nudge.'
 
 REPLY_EVIDENCE=''' When the learner attempted the question and the attempt is not correct, you may also return error_tag: one of [none,concept,strategy,logic,domain,quantifiers,direction,missing_witness,missing_justification,presentation,uncertain]; broken_quote: the first unsupported part as a literal substring of the learner's current message, or empty; and suspected_cause: one short tentative sentence, never a diagnosis. Otherwise use error_tag none and leave both empty.'''
 
@@ -461,8 +475,8 @@ class Conversation:
             plan={'steps':[],'current_step':None,'parking_lot':[]}
             checkpoint={'context_id':state.get('context_id',sid),'current_problem':state.get('current_problem',''),
                         'last_justified':'','next_obstacle':'','problem_status':state.get('problem_status','none'),'detour':None}
-            progress={'episodes':[],'provisional':True,'independent_successes':0,'review_due':0,'sealed':True}
-            sources=[]
+            progress={'episodes':[],'provisional':True,'independent_successes':0,'review_due':0,'sealed':True,'due_reviews':[]}
+            sources=[];why=None;parked=[]
         else:
             plan=row['plan'];checkpoint={'context_id':state.get('context_id',sid),'current_problem':state.get('current_problem',''),
                 'last_justified':state.get('last_justified',''),'next_obstacle':state.get('next_obstacle',''),
@@ -471,8 +485,14 @@ class Conversation:
             with self.store.connect() as c:
                 progress['unavailable_materials']=[r['name'] for r in incomplete_materials(c,row['course_id'])]
             progress['material_evidence_incomplete']=bool(state.get('episode_id') in state.get('deferred_tainted_episodes',[]))
+            core=self.core(row['course_id'])
+            progress['due_reviews']=self.due_reviews(row['course_id'],core);why=self._why(state,core)
+            parked=[{'number':n,'problem':p['current_problem'],'parked_at':p.get('parked_at')} for n,p in enumerate(
+                (p for p in state.get('parked_problems',[]) if isinstance(p,dict) and p.get('current_problem')),1)]
         engagement=self.store.one("SELECT MAX(created) AS at FROM chat_messages WHERE session_id=? AND role='user' AND kind NOT IN ('imported_turn','historical_turn','imported_archive')",(sid,))
         last_engagement=(engagement or {}).get('at')
+        # Only how far a starting-point check has come: its skills are not named while a question is unanswered.
+        check=state.get('diagnostic') if isinstance(state.get('diagnostic'),dict) and not state['diagnostic'].get('closed') else None
         return {'id':sid,'course_id':row['course_id'],'status':row['status'],'mode':row['mode'],
             'goal':row['goal'],'scope':row['scope'],'plan':plan,'checkpoint':checkpoint,
             'goal_origin':state.get('goal_origin','learner'),
@@ -481,6 +501,8 @@ class Conversation:
             'history':page['history'],
             'daily_goal_due':last_engagement is None or time.time()-last_engagement>=RETURN_INTERVAL,
             'pending':pending,'pending_reading':pending_reading,'revision':row['revision'],
+            'why':why,'parked_problems':parked,'hint_level':state.get('hint_level','normal'),
+            'diagnostic':{'position':min(check['index']+1,len(check['skills'])),'of':len(check['skills']),'finished':check['index']>=len(check['skills'])} if check else None,
             'sources':sources,'exam':{'deadline':state.get('exam_deadline'),'submitted':bool(state.get('exam_submitted'))} if row['mode']=='EXAM' else None}
 
     def latest(self, course_id):
@@ -681,6 +703,7 @@ class Conversation:
             state['previous_plan']=row['plan']
             state['goal_origin']='learner'
             state['coverage_goal_ids']=[]
+            if isinstance(state.get('diagnostic'),dict):state['diagnostic']['closed']=True
             if state.get('current_problem') and state.get('problem_status')=='open':
                 resume_requested=bool(re.search(r'\b(?:resume|continue|pick up|carry on|same problem|saved problem|where (?:i|we) (?:left|were))\b',goal,re.I))
                 same_goal=bool(row['goal'] and goal.casefold().strip()==row['goal'].casefold().strip())
@@ -805,6 +828,205 @@ class Conversation:
         self._finish_plan(sid,event_id)
         return self.view(sid,course_id)
 
+    # --- shared learner model ---------------------------------------------------
+
+    def core(self,course_id,now=None):
+        """One course as the shared core sees it: graph, replayed estimates, the goal loop's gates and the next pick."""
+        now=time.time() if now is None else now
+        with self.store.connect() as c:
+            g=kgraph.graph(c,course_id);observations=ledger.observations(c,course_id);profile=registry.profile(c,course_id)
+        estimates=learner_model.estimate_all(observations,now);gates=math_evidence.gates(self.store,course_id)
+        return {'graph':g,'observations':observations,'estimates':estimates,'gates':gates,'now':now,'profile':profile,
+                'decision':selector.choose(g,estimates,now,gates=gates,last=self._last_attempt(observations))}
+
+    @staticmethod
+    def _last_attempt(observations):
+        """The latest dated attempt as the selector reads it; a withdrawn attempt is skipped."""
+        dated=[o for o in observations if o.dimension=='overall' and o.created is not None and not o.voided]
+        if not dated:return None
+        last=dated[-1];detail=dict(last.detail or {})
+        if last.outcome=='gap' and last.reason in math_evidence.ERROR_TAGS and last.reason!='none':detail.setdefault('error_tag',last.reason)
+        channels={o.dimension:o.outcome for o in observations if o.dimension!='overall' and not o.voided
+                  and (o.source,o.source_id,o.skill_id)==(last.source,last.source_id,last.skill_id)}
+        return {'skill_id':last.skill_id,'condition':last.condition,'outcome':last.outcome,'channels':channels,'detail':detail}
+
+    def sealed_view(self):
+        """True while independent work is open in chat or in the earlier workspace: the model views then show nothing."""
+        return bool(self.independent_seal() or self.store.one("SELECT 1 FROM study_sessions WHERE (mode IN ('PROVE','QUIZ','EXAM') OR json_extract(state,'$.loop.independent')=1) AND status NOT IN ('closed','complete','suspended') LIMIT 1"))
+
+    def _known_course(self,course_id):
+        if not self.store.one('SELECT id FROM courses WHERE id=?',(course_id,)):raise HTTPException(404,'Subject not found.')
+
+    def due_reviews(self,course_id,core=None):
+        """Reviews already due: the chat episodes' own schedule, the ledger's replayed schedule and the goal loop's, one entry per skill."""
+        core=core or self.core(course_id);now=core['now'];nodes=core['graph']['nodes'];found={}
+        def add(key,label,due,source,skill_id=None):
+            if due and 0<due<=now and (key not in found or due<found[key]['due']):
+                found[key]={'skill_id':skill_id,'label':label,'due':due,'source':source}
+        for r in self.store.rows('''SELECT e.skill,e.review_due,k.goal_id,k.requirement FROM chat_episodes e
+            LEFT JOIN chat_episode_skill k ON k.episode_id=e.id AND k.verified=1
+            WHERE e.course_id=? AND e.independent=1 AND e.novelty_verified=1 AND e.outcome='correct' AND e.review_due<=? AND e.skill!=''
+            AND NOT EXISTS (SELECT 1 FROM chat_retention_reviews r WHERE r.earlier_episode_id=e.id AND r.verified=1)
+            ORDER BY e.review_due LIMIT 25''',(course_id,now)):
+            known=nodes.get(r['goal_id'] or '')
+            add(r['goal_id'] or 'chat:'+r['skill'],known['label'] if known else r['requirement'] or r['skill'],r['review_due'],'chat',r['goal_id'])
+        for (skill_id,dimension),est in core['estimates'].items():
+            if dimension=='overall' and skill_id in nodes:add(skill_id,nodes[skill_id]['label'],(est.get('review') or {}).get('due'),'review schedule',skill_id)
+        for skill_id,gate in core['gates'].items():
+            add(skill_id,(nodes.get(skill_id) or {}).get('label') or skill_id,gate.get('due'),'goal loop',skill_id)
+        return sorted(found.values(),key=lambda x:(x['due'],x['label']))
+
+    def _why(self,state,core):
+        """Why the open problem, when the application chose it; otherwise what the selector would pick next."""
+        saved=state.get('why') or {}
+        chosen=bool(saved.get('decision')) and saved.get('episode_id')==state.get('episode_id') and state.get('problem_status')=='open'
+        why=explain.why_question(saved['decision'] if chosen else core['decision'],core['graph'])
+        why['applies_to']='current_problem' if chosen else 'next_recommendation'
+        if not chosen:why['note']='This is what the practice planner would choose next. A problem that is open now follows your own goal and plan.'
+        return why
+
+    def learner_model_view(self,course_id):
+        """Every assessable skill's replayed estimate. No answer text, quote or grader reason is in an estimate."""
+        self._known_course(course_id)
+        if self.sealed_view():return {'sealed':True}
+        core=self.core(course_id);rows=[]
+        for node in selector.candidates(core['graph']):
+            for dimension in ('overall',)+tuple(registry.DIMENSIONS):
+                est=core['estimates'].get((node['id'],dimension))
+                if est is None and dimension=='overall':est=learner_model.estimate([],core['now'],skill_id=node['id'],dimension='overall')
+                if est:rows.append({**{k:v for k,v in est.items() if k not in ('assumptions','disclaimer')},'label':node['label'],
+                    'range_text':explain.range_text(est if est['n_effective'] else None)})
+        return {'sealed':False,'calibrated':False,'model_version':learner_model.MODEL_VERSION,'disclaimer':learner_model.DISCLAIMER,
+                'estimates':rows,'assumptions':list(learner_model.ASSUMPTIONS)}
+
+    def explanation(self,course_id):
+        """Why this question, what counted, what is uncertain and why ready or not, for one course."""
+        self._known_course(course_id)
+        if self.sealed_view():return {'sealed':True}
+        core=self.core(course_id)
+        active=self.store.one("SELECT state FROM chat_sessions WHERE course_id=? AND status!='ended' ORDER BY updated DESC LIMIT 1",(course_id,))
+        why=self._why(json.loads(active['state']) if active else {},core)
+        payload=explain.course_explanation(core['graph'],core['estimates'],core['decision'],gates=core['gates'],
+            baseline=predict_eval.report(core['observations']),domain=core['profile']['domain'])
+        payload['why_this_question']=why;payload['due_reviews']=self.due_reviews(course_id,core)
+        with self.store.connect() as c:unread=[r['name'] for r in incomplete_materials(c,course_id)]
+        if unread:payload['uncertain'].append('%d saved material%s not fully read yet, so the course map and the practice may miss part of the course.'%(len(unread),' is' if len(unread)==1 else 's are'))
+        return payload
+
+    def knowledge_graph(self,course_id):
+        """The course map a learner may see. Pages of answer keys, learner work and material set aside are never cited."""
+        self._known_course(course_id)
+        if self.sealed_view():return {'sealed':True}
+        pages={}
+        for r in self.store.rows("""SELECT p.id,p.source_id,p.pdf_page,p.label,s.name,s.role,s.metadata FROM source_pages p
+            JOIN course_sources s ON s.id=p.source_id WHERE s.course_id=? AND s.role IN ('book','notes','practice','assessment')
+            AND COALESCE(json_extract(s.metadata,'$.deferred'),0)!=1""",(course_id,)):
+            pages[r['id']]={'id':r['id'],'source_id':r['source_id'],'source':r['name'],'role':r['role'],'page':r['label'],'pdf_page':r['pdf_page'],
+                            'has_image':json.loads(r['metadata']).get('kind') not in ('text','image')}
+        return {'sealed':False,**kgraph.public_view(kgraph.graph(self.store,course_id),pages)}
+
+    # --- starting-point check -----------------------------------------------------
+
+    @staticmethod
+    def _diagnostic(state,mode='LEARN'):
+        """(the running starting-point check, the skill its next unanswered question is for), or (None, None)."""
+        d=state.get('diagnostic')
+        if not isinstance(d,dict) or d.get('closed') or mode!='LEARN' or d.get('index',0)>=len(d.get('skills',[])):return None,None
+        return d,d['skills'][d['index']]
+
+    @staticmethod
+    def _diagnostic_why(d,target):
+        return {'skill_id':target['id'],'kind':'diagnostic','rule':'diagnostic','reason':target['reason'],'inputs':dict(target.get('inputs') or {}),
+                'detail':{'position':d['skills'].index(target)+1,'of':len(d['skills']),'source':'starting-point check'},
+                'alternatives':[{'skill_id':s['id'],'kind':'diagnostic','why_not':'later in the same starting-point check'}
+                                for s in d['skills'][d['skills'].index(target)+1:]],'selector_version':selector.SELECTOR_VERSION}
+
+    @staticmethod
+    def _sync_diagnostic_plan(st,plan):
+        """Plan steps follow the check: an answered skill's step closes and the next one becomes current.
+
+        Once the last step has closed the plan is left to the ordinary rules again.
+        """
+        d=st.get('diagnostic')
+        if not isinstance(d,dict) or d.get('closed') or d.get('settled'):return
+        steps={s.get('skill_id'):s for s in plan.get('steps',[]) if s.get('skill_id')}
+        for n,skill in enumerate(d['skills']):
+            step=steps.get(skill['id'])
+            if step and n<d['index'] and step['status'] in ('current','pending'):step['status']='done' if skill.get('passed') else 'review'
+        if not any(s['status']=='current' for s in plan.get('steps',[])):
+            following=next((s for s in plan.get('steps',[]) if s['status']=='pending'),None)
+            if following:following['status']='current'
+            plan['current_step']=following['id'] if following else None
+        if d['index']>=len(d['skills']):d['settled']=True
+
+    def start_diagnostic(self,course_id,body):
+        """Begin a starting-point check on the course's open thread: one question without help per skill.
+
+        The application chooses the skills (selector.diagnostic_plan) and owns the plan; the model
+        only words each question. The checks are ordinary chat episodes, so they add evidence
+        and nothing else: no goal status is set here or anywhere in this module.
+        """
+        event_id=self.clean_input(body.get('event_id',''),'event ID',150,True)
+        self._known_course(course_id)
+        fingerprint=digest(body);now=time.time()
+        prior=self.store.one("""SELECT r.session_id,r.hash FROM chat_requests r JOIN chat_sessions s ON s.id=r.session_id
+            WHERE s.course_id=? AND r.event_id=? AND r.kind='diagnostic'""",(course_id,event_id))
+        if prior:
+            if prior['hash']!=fingerprint:raise HTTPException(409,'That event ID was used with different content.')
+            return self.view(prior['session_id'],course_id)
+        if self.sealed_view():raise HTTPException(409,'Finish the active independent work first.')
+        opened=self.store.one("SELECT id FROM chat_sessions WHERE course_id=? AND status!='ended' ORDER BY updated DESC LIMIT 1",(course_id,))
+        sid=opened['id'] if opened else self.initialize(course_id,{'event_id':uid('diagnostic_open_')})['id']
+        core=self.core(course_id,now);g=core['graph'];estimates=core['estimates']
+        chosen=[i for i in selector.diagnostic_plan(g,estimates,k=len(g['nodes'])) if not (core['gates'].get(i) or {}).get('blocked')][:5]
+        if not chosen:raise HTTPException(409,'There is no skill to check yet. Add course material and prepare the course first.')
+        skills=[]
+        for skill_id in chosen:
+            label=g['nodes'][skill_id]['label'];n=(estimates.get((skill_id,'overall')) or {}).get('n_effective') or 0
+            later=len(selector.dependents(g,skill_id))
+            reason=('There is no independent observation of %s yet'%label+(', and %d later skill%s on it.'%(later,' depends' if later==1 else 's depend') if later else '.')
+                    if not n else '%s rests on %d independent observation%s, the thinnest evidence among skills not yet ready.'%(label,n,'' if n==1 else 's'))
+            skills.append({'id':skill_id,'label':label,'reason':reason,'inputs':{'n_effective':n,'dependents':later}})
+        goal='Starting-point check: one question on my own, without help, for each of: '+'; '.join(s['label'] for s in skills)+'.'
+        with self.store.transaction() as c:
+            row=self.row(sid,course_id,c);state=row['state']
+            if c.execute('SELECT 1 FROM chat_requests WHERE session_id=? AND event_id=?',(sid,event_id)).fetchone():
+                raise HTTPException(409,'That event ID was used with different content.')
+            if row['status']=='ended':raise HTTPException(409,'Open the saved conversation first.')
+            if state.get('pending') or state.get('pending_reading'):raise HTTPException(409,'Finish the saved response before starting a check.')
+            if row['mode'] in INDEPENDENT and not (row['mode']=='EXAM' and state.get('exam_submitted')):raise HTTPException(409,'Finish the active independent work first.')
+            state['previous_plan']=row['plan'];state['goal_origin']='diagnostic';state['coverage_goal_ids']=[s['id'] for s in skills]
+            if state.get('current_problem') and state.get('problem_status')=='open':
+                state.setdefault('parked_problems',[]).append({'current_problem':state['current_problem'],
+                    'context_id':state.get('context_id'),'episode_id':state.get('episode_id'),
+                    'last_justified':state.get('last_justified',''),'next_obstacle':state.get('next_obstacle',''),
+                    'detour':deepcopy(state.get('detour')),'parked_at':now,'reason':'starting-point check'})
+            state.update({'current_problem':'','last_justified':'','next_obstacle':'','problem_status':'none','episode_id':None,
+                'context_id':uid('context_'),'detour':None,'problem_started':False,'uncued':False,'legacy_resume':None,
+                'exam_limit_seconds':None,'exam_deadline':None,'exam_submitted':False,
+                'diagnostic':{'event_id':event_id,'started':now,'index':0,'skills':skills,'selector_version':selector.SELECTOR_VERSION},
+                'pending':{'kind':'plan','event_id':event_id,'status':'processing'}})
+            state.pop('daily_resume',None);state.pop('why',None)
+            if incomplete_materials(c,course_id):state.setdefault('deferred_tainted_events',[]).append(event_id)
+            self._pause_other_timers(c,sid,now);message=uid('msg_')
+            state['goal_window']={'id':uid('goal_'),'started_at':now,'source_message_id':message,'origin':'diagnostic','statement':goal,'date_known':True}
+            c.execute('INSERT INTO chat_messages VALUES (?,?,?,?,?,?,?)',(message,sid,'user','Check where I am.','daily_goal',dumps({'context_id':state.get('context_id')}),now))
+            c.execute('INSERT INTO chat_requests VALUES (?,?,?,?,?,?,?,?)',(sid,event_id,fingerprint,'diagnostic','processing',dumps(body),'{}',now))
+            c.execute("UPDATE chat_sessions SET goal=?,mode='LEARN',state=?,revision=revision+1,updated=? WHERE id=?",(goal,dumps(state),now,sid))
+        self._finish_plan(sid,event_id)
+        return self.view(sid,course_id)
+
+    def _repeated_error(self,course_id,c=None):
+        """The error tag tentatively found on at least two different problems, most recent first; else None."""
+        sql="""SELECT f.error_tag,e.problem FROM chat_episode_findings f JOIN chat_episodes e ON e.id=f.episode_id
+            WHERE e.course_id=? AND f.status LIKE 'tentative%' AND f.error_tag NOT IN ('','none','uncertain') ORDER BY f.created DESC,f.rowid DESC LIMIT 40"""
+        rows=[dict(r) for r in c.execute(sql,(course_id,)).fetchall()] if c else self.store.rows(sql,(course_id,))
+        problems={}
+        for r in rows:problems.setdefault(r['error_tag'],set()).add(signature(r['problem']) or r['problem'])
+        for r in rows:
+            if len(problems[r['error_tag']])>=2:return {'tag':r['error_tag'],'problems':len(problems[r['error_tag']]),'topic':ERROR_TOPICS.get(r['error_tag'],r['error_tag'])}
+        return None
+
     def source_context(self, row, current=''):
         course_id=row['course_id']
         # Only accessed exposition is sent to the tutor. Original assessment
@@ -866,7 +1088,24 @@ class Conversation:
             confirmed_regions.append({'document':reading['name'],'page':reading['page'],'confirmed_reading':reading['confirmed'],
                                       'interpretation':'Confirmed transcription only; no grade inferred.'})
         with self.store.connect() as c:unavailable=incomplete_materials(c,course_id)
-        return {'source_names':[s for s in self.sources.list(course_id) if not s.get('metadata',{}).get('deferred')],
+        # The shared learner model's reading of the record, as short application-written text.
+        core=self.core(course_id);nodes=core['graph']['nodes'];pick=core['decision'];cards=[]
+        for (skill_id,dimension),est in core['estimates'].items():
+            if dimension=='overall' and skill_id in nodes and nodes[skill_id].get('kind')=='skill':
+                cards.append((est.get('last_verified') or 0,{'goal_id':skill_id,'label':nodes[skill_id]['label'],'evidence':estimate_card(est),
+                    'goal_loop':(core['gates'].get(skill_id) or {}).get('status')}))
+        hypotheses=[{'goal_id':h['goal_id'],'claim':h['claim'],'quote':h['quote'],'status':h['status'],'created':h['created']} for h in self.store.rows(
+            """SELECT h.goal_id,h.claim,h.quote,h.status,h.created FROM goal_hypotheses h JOIN performance_goals g ON g.id=h.goal_id
+            WHERE g.course_id=? AND h.status LIKE 'tentative%' ORDER BY h.created DESC LIMIT 5""",(course_id,))]
+        hypotheses+=[{'goal_id':f['goal_id'],'claim':f['suspected_cause'] or 'Possible '+f['error_tag']+' error.','quote':f['broken_quote'],'status':f['status'],'created':f['created']}
+            for f in self.store.rows("""SELECT k.goal_id,f.suspected_cause,f.error_tag,f.broken_quote,f.status,f.created FROM chat_episode_findings f
+            JOIN chat_episodes e ON e.id=f.episode_id LEFT JOIN chat_episode_skill k ON k.episode_id=e.id AND k.verified=1
+            WHERE e.course_id=? AND f.status LIKE 'tentative%' AND (f.suspected_cause!='' OR f.error_tag!='') ORDER BY f.created DESC LIMIT 5""",(course_id,))]
+        return {'recommended_next':{'goal_id':pick['skill_id'],'label':nodes[pick['skill_id']]['label'],'kind':pick['kind'],'reason':pick['reason']} if pick.get('skill_id') in nodes else None,
+                'open_hypotheses':[{k:h[k] for k in ('goal_id','claim','quote','status')} for h in sorted(hypotheses,key=lambda h:-(h['created'] or 0))[:5]],
+                'repeated_error':self._repeated_error(course_id),
+                'skill_evidence':[card for _,card in sorted(cards,key=lambda x:-x[0])[:12]],
+                'source_names':[s for s in self.sources.list(course_id) if not s.get('metadata',{}).get('deferred')],
                 'machine_source_maps':self.digests.maps(course_id) if getattr(self,'digests',None) else [],
                 'unavailable_sources':unavailable,'accessed_pages':pages,'course':course,
                 'goals':goals,'assessment_formats':formats,'learner_evidence':evidence,'due_reviews':due_reviews,
@@ -1021,6 +1260,11 @@ class Conversation:
         try:
             ctx=self.source_context(row,state.get('current_problem',''))
             saved_resume=state.get('daily_resume') or (state.get('legacy_resume') if state.get('current_problem') and state.get('problem_status')=='open' else None)
+            # A starting-point check: the application owns the steps; the model words one question for the first skill.
+            diag,target=self._diagnostic(state,row['mode']) if (state.get('diagnostic') or {}).get('event_id')==event_id else (None,None)
+            check={'diagnostic':{'awaiting_answer':False,'current_skill':None,'next_skill':{'goal_id':target['id'],'label':target['label']},
+                'position':diag['index']+1,'of':len(diag['skills']),
+                'instruction':'This is an application-chosen starting-point check, not a lesson. Put in generated_problem one short question that assesses only next_skill (its first listed requirement when course_goals lists several), as a statement only: no method, hint, example or definition. Make opening exactly that question. Do not teach or assess anything else.'}} if diag else {}
             response=self.pro.complete('conversation_plan',contract_for(row['course_id'])+TUTOR_RULES+''' Create a practical, ordered plan for THIS focus session, not an invented schedule. If an imported transcript is supplied, it is the learner's prior tutoring context; its timetable is unconfirmed and prior tutor claims are not verified evidence. Use the exact final assigned question when one is present. If the transcript ends with notes rather than an open task, do not invent an unfinished question. Use today's expressed goal, the source coverage requirements and actual attempts to break the goal into distinct skills, marking unassessed as unassessed and never treating prior tutor claims as independent mastery. Identify every course goal ID from course_goals that is relevant to today's goal in coverage_goal_ids; use only exact provided IDs. If unsure, omit the field and the full map will remain available. The ID selection is only an inferred view of scope, not evidence of learner performance. Preserve earlier explicitly parked topics as parked unless the learner's latest goal explicitly changes them; previous_plan and parked_problems are prior context. Cover distinct tested skills separately when sources support them. Do not pretend missing boards or assessments were accessed. If a saved parent exists, resume it without changing the question or repeating setup. For a new LEARN topic, begin teaching now: give a short intuitive explanation grounded in actually accessed material and one focused diagnostic question. Do not merely tell the learner to open a textbook. Give one concise first message; if proposing a generated problem, put its exact complete text in generated_problem and visibly label it generated practice. In independent modes, present just that problem, no cues. Return JSON {steps:[{title:string,note:string}],coverage_goal_ids:[string],opening:string,current_problem:string,next_obstacle:string,generated_problem:string,citation_ids:[string]}.''',
                 {'daily_goal':row['goal'],'daily_scope':row['scope'],'course':ctx['course'],'mode':row['mode'],'focus_minutes':row['timer']['duration_seconds']//60,
                  'local_now':datetime.now().astimezone().isoformat(),'local_timezone':datetime.now().astimezone().tzname(),
@@ -1030,14 +1274,17 @@ class Conversation:
                  'assessment_formats':ctx['assessment_formats'],'source_names':ctx['source_names'],'machine_source_maps':ctx['machine_source_maps'],
                  'unavailable_sources':ctx['unavailable_sources'],
                  'learner_evidence':ctx['learner_evidence'],'due_reviews':ctx['due_reviews'],'confirmed_exam_regions':ctx['confirmed_exam_regions'],
+                 'recommended_next':ctx['recommended_next'],'open_hypotheses':ctx['open_hypotheses'],'repeated_error':ctx['repeated_error'],'skill_evidence':ctx['skill_evidence'],**check,
                  'previous_validation_feedback':_feedback or []},max_tokens=2400)
-            steps=response.get('steps')
+            steps=[{'title':'Check: '+s['label'][:190],'note':'One question without help.'} for s in diag['skills']] if diag else response.get('steps')
             if not isinstance(steps,list) or not 1<=len(steps)<=12 or any(not isinstance(x,dict) for x in steps):
                 raise AIUnavailable('The daily plan needs another check.')
             plan={'steps':[{'id':uid('step_'),'title':text_field(x.get('title',''),200,True),
                              'note':text_field(x.get('note',''),600),'status':'current' if i==0 else 'pending'} for i,x in enumerate(steps)],
                   'current_step':None,'parking_lot':[]}
             plan['current_step']=plan['steps'][0]['id']
+            if diag:
+                for step,skill in zip(plan['steps'],diag['skills']):step['skill_id']=skill['id']
             previous=state.get('previous_plan') or {}
             # A new day does not silently reactivate explicitly parked work.
             # The learner may explicitly make the same topic today's goal.
@@ -1110,6 +1357,8 @@ class Conversation:
                 # problem. The exact complete generated task goes through all
                 # the normal gates below, with a neutral introduction.
                 proposed['reply']='Generated practice:\n\n'+proposed['generated_problem']
+            if diag and not proposed['generated_problem']:
+                raise AIUnavailable('A starting-point check needs one standalone question, without cues, for the first listed skill.')
             if resume_plan:
                 if response.get('generated_problem'):raise AIUnavailable('The saved problem must be resumed before starting another one.')
                 # The app owns the saved statement. Resuming it never asks a
@@ -1117,7 +1366,7 @@ class Conversation:
                 proposed['reply']=state['current_problem'];proposed['citation_ids']=[]
                 response['next_obstacle']=state.get('next_obstacle','')
             provisional={**row,'plan':plan}
-            initial_uncued=bool(state.get('uncued')) or row['mode']=='LEARN' and wants_independent(row['goal']) and bool(proposed.get('generated_problem'))
+            initial_uncued=bool(state.get('uncued')) or row['mode']=='LEARN' and (bool(diag) or wants_independent(row['goal'])) and bool(proposed.get('generated_problem'))
             visible,citations,problem=self._review(provisional,proposed,{**ctx,'latest_message':row['goal'],'recent_messages':[]},first_attempt=(row['mode'] in INDEPENDENT or initial_uncued) and not state.get('problem_started'))
             current=state.get('current_problem') or diagnostic_fallback or text_field(response.get('current_problem',''),6000) or problem
             if problem and current!=problem:raise AIUnavailable('The saved problem did not match the generated question.')
@@ -1138,8 +1387,9 @@ class Conversation:
                 if current and not st.get('episode_id'):
                     ep=uid('episode_');st['episode_id']=ep;st['context_id']=ep
                     c.execute('INSERT INTO chat_episodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                        (ep,sid,row['course_id'],current,'generated' if problem else 'diagnostic' if diagnostic_fallback else 'resumed',row['mode'],'','',dumps([]),
+                        (ep,sid,row['course_id'],current,'diagnostic' if diag and problem else 'generated' if problem else 'diagnostic' if diagnostic_fallback else 'resumed',row['mode'],'','',dumps([]),
                          dumps(['initial guided teaching'] if row['mode']=='LEARN' and not initial_uncued else []),'unassessed',0,int(bool(proposed.get('_novelty_snapshot'))),now,None,None,1))
+                    if diag and problem:st['why']={'episode_id':ep,'decision':self._diagnostic_why(diag,target)}
                     if proposed.get('_novelty_snapshot'):
                         c.execute('INSERT INTO chat_episode_novelty VALUES (?,?)',(ep,dumps(proposed['_novelty_snapshot'].get('exposed_ids',[]))))
                 st.pop('daily_resume',None)
@@ -1170,7 +1420,9 @@ class Conversation:
             saved=json.loads(previous_request['body'])
             if saved.get('original_message')==message and not photos and not has_ink:
                 return self.daily_goal(course_id,sid,saved)
-        new_goal=(explicit_daily_goal(message) or (message if not current['goal'] and not current['state'].get('current_problem') else None)) if not photos and not has_ink else None
+        # Asking to practise on an assessment problem opens the picker. Only a message that names a goal replaces the goal.
+        offer=current['mode']=='LEARN' and assessment_practice_request(message) and not re.search(r'\bgoal\b',message,re.I)
+        new_goal=(explicit_daily_goal(message) or (message if not current['goal'] and not current['state'].get('current_problem') else None)) if not photos and not has_ink and not offer else None
         if new_goal:
             current=self.row(sid,course_id)
             if current['mode']!='EXAM':
@@ -1216,11 +1468,31 @@ class Conversation:
         return self.view(sid,course_id)
 
     def change_mode(self,course_id,sid,body):
-        mode=body.get('mode');event_id=self.clean_input(body.get('event_id',''),'event ID',150,True)
-        if mode not in MODES:raise HTTPException(422,'Choose a valid tutoring mode.')
+        """Switch mode, set the hint level, or both. hint_level is a state flag ('minimal' or 'normal'), not a mode."""
+        mode=body.get('mode');level=body.get('hint_level');event_id=self.clean_input(body.get('event_id',''),'event ID',150,True)
+        if mode not in MODES and not (mode is None and level is not None):raise HTTPException(422,'Choose a valid tutoring mode.')
+        if level not in (None,'minimal','normal'):raise HTTPException(422,'Choose a valid hint level.')
         row=self.row(sid,course_id)
         if row['mode']=='EXAM' and not row['state'].get('exam_submitted'):
             raise HTTPException(409,'Submit or explicitly end the exam before switching modes.')
+        if level is not None:
+            alone=mode is None or mode==row['mode'];now=time.time();fingerprint=digest(body)
+            with self.store.transaction() as c:
+                live=self.row(sid,course_id,c);st=live['state']
+                prior=c.execute('SELECT hash FROM chat_requests WHERE session_id=? AND event_id=?',(sid,event_id)).fetchone()
+                if prior and alone:
+                    if prior['hash']!=fingerprint:raise HTTPException(409,'That event ID was used with different content.')
+                    return self.view(sid,course_id)
+                if not prior:
+                    if live['status']=='ended':raise HTTPException(409,'This daily conversation has ended. Start a new one to continue.')
+                    if st.get('pending') or st.get('pending_reading'):raise HTTPException(409,'Finish the saved response before changing the hint level.')
+                    st['hint_level']=level
+                    if alone:
+                        note='Minimal hints are on. I will give the smallest nudge that could unblock you and explain only when you ask again.' if level=='minimal' else 'Guided help is back on.'
+                        c.execute('INSERT INTO chat_messages VALUES (?,?,?,?,?,?,?)',(uid('msg_'),sid,'assistant',note,'mode',dumps({'context_id':st.get('context_id')}),now))
+                        c.execute('INSERT INTO chat_requests VALUES (?,?,?,?,?,?,?,?)',(sid,event_id,fingerprint,'mode','done',dumps(body),'{}',now))
+                    c.execute('UPDATE chat_sessions SET state=?,revision=revision+1,updated=? WHERE id=?',(dumps(st),now,sid))
+            if alone:return self.view(sid,course_id)
         return self.send(course_id,sid,{'message':'Switch to '+mode,'event_id':event_id})
 
     def _process_message(self,sid,event_id):
@@ -1263,17 +1535,41 @@ class Conversation:
         if state.get('current_problem') and restatement and not negated_restatement:
             respond(state['current_problem'],kind='restatement')
             return
-        assessment_term=r'(?:assessment|exam|quiz|test|practice test)'
-        task_term=r'(?:problem|question|exercise)'
-        if mode=='LEARN' and (re.search(r'\b'+assessment_term+r'\b.{0,70}\b'+task_term+r'\b',learner_text,re.I) or
-                              re.search(r'\b'+task_term+r'\b.{0,70}\b'+assessment_term+r'\b',learner_text,re.I)) and re.search(r'\b(?:practice|try|choose|use|work|pick|show|want)\b',learner_text,re.I):
+        resume=re.fullmatch(r'\s*resume\s+parked\s+problem\s+(\d{1,3})\s*[.!]?\s*',learner_text,re.I)
+        if resume and mode in ('LEARN','HOMEWORK') and not (state.get('uncued') and not state.get('problem_started')):
+            # An explicit control, decided here: the saved entry returns exactly as it was parked.
+            parked=[p for p in state.get('parked_problems',[]) if isinstance(p,dict) and p.get('current_problem')];number=int(resume[1])
+            if state.get('detour'):
+                respond('Return from the current lesson first. The parked problem stays saved.');return
+            if not 1<=number<=len(parked):
+                respond('There is no parked problem %d. %s'%(number,'Parked problems are numbered 1 to %d.'%len(parked) if parked else 'Nothing is parked.'));return
+            def restore_parked(st,c):
+                items=st.get('parked_problems',[]);entry=[p for p in items if isinstance(p,dict) and p.get('current_problem')][number-1]
+                items.remove(entry)
+                if st.get('current_problem') and st.get('problem_status')=='open':
+                    items.append({'current_problem':st['current_problem'],'context_id':st.get('context_id'),'episode_id':st.get('episode_id'),
+                        'last_justified':st.get('last_justified',''),'next_obstacle':st.get('next_obstacle',''),'parked_at':now,'reason':'resumed another problem'})
+                episode=entry.get('episode_id')
+                saved=c.execute('SELECT first_answer FROM chat_episodes WHERE id=?',(episode,)).fetchone() if episode else None
+                if not saved:
+                    episode=uid('episode_')
+                    c.execute('INSERT INTO chat_episodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (episode,sid,row['course_id'],entry['current_problem'],'resumed',mode,'','',dumps([]),dumps(['resumed parked problem']),'unassessed',0,0,now,None,None,1))
+                st.update({'current_problem':entry['current_problem'],'context_id':entry.get('context_id') or episode,'episode_id':episode,
+                    'last_justified':entry.get('last_justified',''),'next_obstacle':entry.get('next_obstacle',''),'problem_status':'open',
+                    'problem_started':bool(saved and saved['first_answer']),'uncued':False,'detour':deepcopy(entry.get('detour')),'parked_problems':items})
+            respond('Back to the parked problem:\n\n'+parked[number-1]['current_problem'],restore_parked)
+            return
+        if mode=='LEARN' and assessment_practice_request(learner_text):
             respond('Choose a course assessment problem to practice. Your current place will stay saved until you select one.',kind='source_practice_offer')
             return
         greeting=r"\s*(?:(?:hi|hey|hello|good morning|good afternoon|good evening)(?:[\s,!.]+(?:again|i\W*m back|i am back))?|i\W*m back|i am back)\s*[.!?]*\s*"
         if mode=='LEARN' and (state.get('returning_after_seconds') or 0)>=RETURN_INTERVAL and re.fullmatch(greeting,learner_text,re.I):
+            due=[d['label'] for d in self.due_reviews(row['course_id'])]
+            notice=('\n\nA delayed review is due for: '+'; '.join(due[:3])+(' and %d more'%(len(due)-3) if len(due)>3 else '')+'.') if due else ''
             if state.get('current_problem') and state.get('problem_status')=='open':
-                respond('Welcome back. Would you like to continue the saved problem or set a goal for today?')
-            else:respond('Welcome back. What would you like to work on today?')
+                respond('Welcome back. Would you like to continue the saved problem or set a goal for today?'+notice)
+            else:respond('Welcome back. What would you like to work on today?'+notice)
             return
         deficiency=missing_knowledge(learner_text)
         if mode=='LEARN' and deficiency and not state.get('detour'):
@@ -1309,9 +1605,8 @@ class Conversation:
             try:
                 assessment=self.pro.complete('conversation_detour_assessment',contract_for(row['course_id'])+''' Evaluate the learner's actual response to the exact prerequisite question. Determine whether it is mathematically correct AND complete for that question. Accept valid informal wording. A self-report is not a response. Do not infer competence from the parent problem or the learner's intentions. Return only JSON {correct:bool,complete:bool,uncertain:bool,reason:string}.''',
                     {'question':state['current_problem'],'response':learner_text,'reported_gap':detour.get('reported_gap','')},max_tokens=500)
-            except AUXILIARY_ERRORS+(AssertionError,) as exc:
-                # This check is optional: a provider double that does not script it raises AssertionError.
-                # Either way the cause is recorded and the lesson continues without an assessment.
+            except AUXILIARY_ERRORS as exc:
+                # This check is optional: the cause is recorded and the lesson continues without an assessment.
                 self._note_failure(sid,event_id,'detour_assessment',exc);assessment={}
             if assessment.get('correct') is True and assessment.get('complete') is True and assessment.get('uncertain') is False:
                 def record_understanding(st,c):
@@ -1359,7 +1654,7 @@ class Conversation:
             if requested=='EXAM':
                 with self.store.transaction() as c:
                     live=self.row(sid,c=c);st=live['state'];st['pending']=None
-                    c.execute('INSERT INTO chat_messages VALUES (?,?,?,?,?,?,?)',(uid('msg_'),sid,'assistant','Start a separate exam session and set its time limit before beginning.','mode',dumps({'context_id':st.get('context_id')}),now))
+                    c.execute('INSERT INTO chat_messages VALUES (?,?,?,?,?,?,?)',(uid('msg_'),sid,'assistant','An exam needs its own time limit, so a message cannot start one. Start it from the Exam option in the tools menu, where you set the minutes. Your place here stays saved.','mode',dumps({'context_id':st.get('context_id')}),now))
                     c.execute("UPDATE chat_requests SET status='done' WHERE session_id=? AND event_id=?",(sid,event_id))
                     c.execute('UPDATE chat_sessions SET state=?,revision=revision+1,updated=? WHERE id=?',(dumps(st),now,sid))
                 return
@@ -1440,6 +1735,10 @@ class Conversation:
             navigation=affirmative_navigation(learner_text)
             plan_request=bool(re.search(r'\b(?:park|skip|postpone|tomorrow|move on|next topic|next section|reorder|prioriti[sz]e|focus on|go back|resume|return to|add (?:a |the )?(?:topic|section|chapter)|change (?:the |my |today\W*s )?(?:plan|goal|topic|subject)|switch (?:to|topics)|(?:do not|don\W*t)\s+(?:study|cover|include|practice|start|touch|review))\b',navigation,re.I))
             independent_request=mode=='LEARN' and wants_independent(navigation)
+            # A running starting-point check: is the open problem one of its questions, still unanswered, and which skill comes next?
+            diag,target=self._diagnostic(state,mode)
+            awaiting=bool(diag) and bool(state.get('episode_id')) and (state.get('why') or {}).get('episode_id')==state.get('episode_id') and not state.get('problem_started')
+            following=(diag['skills'][diag['index']+1] if diag['index']+1<len(diag['skills']) else None) if awaiting else target
             explicit_new_problem=bool(re.search(r"\b(?:(?:new|next|different|another)\s+(?:problem|question|exercise)|here(?:'s| is)\s+(?:a|the|my)\s+(?:new\s+)?(?:problem|question|exercise|homework))\b",navigation,re.I))
             input_data={'course':ctx['course'],'daily_goal':row['goal'],'daily_scope':row['scope'],'mode':mode,
                 'plan':row['plan'],'checkpoint':state,'recent_messages':messages,'learner_message':learner_text,
@@ -1450,9 +1749,15 @@ class Conversation:
                 'assessment_formats':ctx['assessment_formats'],'source_names':ctx['source_names'],'machine_source_maps':ctx['machine_source_maps'],
                 'unavailable_sources':ctx['unavailable_sources'],
                 'learner_evidence':ctx['learner_evidence'],'due_reviews':ctx['due_reviews'],'confirmed_exam_regions':ctx['confirmed_exam_regions'],
+                'recommended_next':ctx['recommended_next'],'open_hypotheses':ctx['open_hypotheses'],'repeated_error':ctx['repeated_error'],'skill_evidence':ctx['skill_evidence'],'hint_level':state.get('hint_level','normal'),
                 'explicit_help_request':help_request,'explicit_plan_change':plan_request,'exam_final_submission':submit_exam,
                 'practice_schema':{'practice_type':'guided|independent|delayed_review','skill_goal_id':'optional exact course goal ID','skill_requirement_index':'optional zero-based requirement index'},
                 'practice_instructions':'For a fresh uncued task requested by the learner, set practice_type independent, give only its exact problem statement and no cues. A later cold recheck is delayed_review. For guided, assisted, correct or incorrect attempts too, identify a specific goal and requirement only if the exact supplied course requirement is actually assessed by this task; otherwise omit both.'}
+            if state.get('hint_level')=='minimal':input_data['hint_policy']=MINIMAL_HINTS
+            if diag:
+                input_data['diagnostic']={'awaiting_answer':awaiting,'current_skill':{'goal_id':target['id'],'label':target['label']} if awaiting else None,
+                    'next_skill':{'goal_id':following['id'],'label':following['label']} if following else None,
+                    'instruction':'An application-chosen starting-point check is running: it records evidence and does not teach. When the learner answers the current check, assess it, give no explanation or correction, and put in generated_problem one short statement-only question for next_skill with practice_type independent; make reply exactly that question. When next_skill is null, say only that the check is complete.'}
             proposed=None;failure=[]
             prefix_intent=bool(re.search(r'\b(?:write|show|give)\b.{0,80}\b(?:proof|argument)\b.{0,120}\b(?:up to|through|stop|before|need to figure out|where i)\b|\b(?:proof|argument)\b.{0,80}\b(?:up to|stop before)\b',learner_text,re.I|re.S))
             max_attempts=3 if prefix_intent else 2
@@ -1489,7 +1794,9 @@ class Conversation:
                     parked={x.get('current_problem','') for x in state.get('parked_problems',[]) if isinstance(x,dict)}
                     if claimed and claimed!=current and claimed!=generated and claimed not in learner_text and not (plan_request and claimed in parked):
                         raise AIUnavailable('An unverified replacement problem was proposed.')
-                    if generated and current and state.get('problem_status')=='open' and generated!=current and proposed.get('detour_action')!='start' and not (plan_request or independent_request or proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete'):
+                    # The next question of a starting-point check follows an answer whatever its outcome: the check does not teach.
+                    diag_next=bool(diag and following and generated and proposed.get('detour_action')!='start' and (not awaiting or proposed.get('intent')=='answer'))
+                    if generated and current and state.get('problem_status')=='open' and generated!=current and proposed.get('detour_action')!='start' and not (plan_request or independent_request or diag_next or proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete'):
                         raise AIUnavailable('The current problem must be preserved before starting another.')
                     # The learner's established Math 290 case: k=y is already
                     # a valid positive integer when y is given positive. Do
@@ -1504,7 +1811,7 @@ class Conversation:
                             'problem_status':'open','assistance':'none'})
                     proposed_type=proposed.get('practice_type','guided')
                     if proposed_type not in ('guided','independent','delayed_review'):raise AIUnavailable('The practice type could not be checked.')
-                    learning_uncued=mode=='LEARN' and bool(generated) and (independent_request or proposed_type in ('independent','delayed_review') and proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete')
+                    learning_uncued=mode=='LEARN' and bool(generated) and (independent_request or diag_next or proposed_type in ('independent','delayed_review') and proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete')
                     independent_new=(mode in INDEPENDENT and (bool(generated) or not state.get('current_problem')) or learning_uncued) and proposed.get('detour_action')!='start' and not submit_exam
                     if (mode=='LEARN' and current and state.get('problem_status')=='open'
                         and not state.get('detour') and proposed.get('detour_action')=='none'
@@ -1512,12 +1819,15 @@ class Conversation:
                         and current not in proposed['reply'] and not plan_request):
                         proposed['reply']+='\n\nBack to the saved question:\n\n'+current
                     visible,citations,problem=self._review(eval_row,proposed,context,first_attempt=independent_new)
-                    proposed['_learning_uncued']=learning_uncued
+                    proposed['_learning_uncued']=learning_uncued;proposed['_diagnostic_next']=diag_next
                     break
                 except AIUnavailable as exc:
                     failure=[str(exc)]+list(getattr(exc,'feedback',[]) or [])[:4]
                     if attempt==max_attempts-1:raise
             intent='answer' if submit_exam else proposed['intent'];correctness=proposed['correctness'];assistance=proposed['assistance']
+            if awaiting and not self._specific_requirement(row['course_id'],proposed):
+                # The application knows which skill this check was chosen for; the separate reviews below still decide whether the task assessed it.
+                proposed['skill_goal_id']=target['id'];proposed['skill_requirement_index']=0
             if (mode=='LEARN' and state.get('current_problem') and state.get('problem_status')=='open'
                 and not state.get('detour') and proposed.get('detour_action')=='none'
                 and re.match(r'^\s*why\b',learner_text,re.I) and '?' not in visible
@@ -1596,6 +1906,7 @@ class Conversation:
                     proposed['_novelty_snapshot']=None
                     if 'not compared with their unread content' not in visible:visible+='\n\nSome saved materials are not fully reviewed; this problem was not compared with their unread content.'
                 episode=c.execute('SELECT * FROM chat_episodes WHERE id=?',(st.get('episode_id'),)).fetchone() if st.get('episode_id') else None
+                offer=None;checking=self._diagnostic(st,mode)[0]
                 if episode:
                     ep=dict(episode);help_list=json.loads(ep['assistance']);revisions=json.loads(ep['revisions'])
                     if help_request:help_list.append({'kind':'learner_request','created':now})
@@ -1607,6 +1918,11 @@ class Conversation:
                         else:revisions.append({'text':learner_text,'created':now,'outcome':correctness,
                             'complete':proposed.get('problem_status')=='complete','assistance_before':deepcopy(help_list)})
                         st['problem_started']=True
+                        if first and checking and (st.get('why') or {}).get('episode_id')==ep['id']:
+                            # The current question of the starting-point check is answered: the check moves to its next skill.
+                            checking['skills'][checking['index']]['passed']=correctness=='correct' and proposed.get('problem_status')=='complete'
+                            checking['index']+=1
+                            if checking['index']>=len(checking['skills']):checking['finished']=now
                         if first and correctness in ('correct','partial','incorrect','uncertain'):
                             complete=proposed.get('problem_status')=='complete'
                             ep['outcome']='partial' if correctness=='correct' and not complete else correctness
@@ -1627,9 +1943,16 @@ class Conversation:
                             if independent and specific and retention_review:
                                 c.execute('INSERT INTO chat_retention_reviews VALUES (?,?,?,?,?,?,?)',
                                     (uid('retention_'),retention_review['earlier'],ep['id'],specific['goal_id'],specific['requirement_index'],1,now))
-                            math_evidence.record_finding(c,episode_id=ep['id'],attempt_index=0,outcome=ep['outcome'],error_tag=proposed.get('error_tag'),
+                                # A passed delayed check earns a longer interval, by the goal loop's doubling rule (3 to 30 days).
+                                earlier=c.execute('SELECT answered,review_due FROM chat_episodes WHERE id=?',(retention_review['earlier'],)).fetchone()
+                                held=max(1,round((earlier['review_due']-earlier['answered'])/DAY)) if earlier and earlier['review_due'] and earlier['answered'] else 1
+                                ep['review_due']=now+min(30,max(3,held*2))*DAY
+                            finding=math_evidence.record_finding(c,episode_id=ep['id'],attempt_index=0,outcome=ep['outcome'],error_tag=proposed.get('error_tag'),
                                 broken_quote=proposed.get('broken_quote'),suspected_cause=proposed.get('suspected_cause'),dimensions=dimensions,
                                 learner_text=learner_text,guide=registry.profile(c,row['course_id'])['dimension_guide'],now=now)
+                            if finding and mode=='LEARN' and not checking and ep['outcome'] in ('partial','incorrect'):
+                                repeated=self._repeated_error(row['course_id'],c)
+                                if repeated and repeated['tag']==proposed.get('error_tag') and repeated['tag'] not in st.get('repeated_error_offered',[]):offer=repeated
                         if specific:
                             c.execute('INSERT OR REPLACE INTO chat_episode_skill VALUES (?,?,?,?,?)',
                                 (ep['id'],specific['goal_id'],specific['requirement_index'],specific['requirement'],1))
@@ -1706,8 +2029,10 @@ class Conversation:
                 elif problem and not st.get('detour') and not returned_from_detour:
                     st['context_id']=uid('episode_');st['episode_id']=st['context_id'];st['current_problem']=problem
                     st['problem_status']='open';st['problem_started']=False;st['last_justified']='';st['uncued']=bool(proposed.get('_learning_uncued'))
+                    checked=self._diagnostic(st,mode) if proposed.get('_diagnostic_next') else (None,None)
+                    if checked[0]:st['why']={'episode_id':st['episode_id'],'decision':self._diagnostic_why(*checked)}
                     c.execute('INSERT INTO chat_episodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                        (st['episode_id'],sid,row['course_id'],problem,'generated',mode,text_field(proposed.get('skill',''),200),'',dumps([]),
+                        (st['episode_id'],sid,row['course_id'],problem,'diagnostic' if checked[0] else 'generated',mode,text_field(proposed.get('skill',''),200),'',dumps([]),
                          dumps(['guided teaching'] if mode=='LEARN' and not st['uncued'] else []),'unassessed',0,int(bool(proposed.get('_novelty_snapshot'))),now,None,None,1))
                     if proposed.get('_novelty_snapshot'):
                         c.execute('INSERT INTO chat_episode_novelty VALUES (?,?)',(st['episode_id'],dumps(proposed['_novelty_snapshot'].get('exposed_ids',[]))))
@@ -1728,6 +2053,14 @@ class Conversation:
                 if not generic_detour_move:st['next_obstacle']=text_field(proposed.get('next_obstacle',''),1200)
                 old_plan=dumps(plan)
                 if not generic_detour_move:self._apply_plan(plan,proposed,plan_request,correctness)
+                self._sync_diagnostic_plan(st,plan)
+                if offer and not st.get('detour') and not submit_exam and not (st.get('uncued') and not st.get('problem_started')):
+                    # The same tentative error on a second problem: offer the existing short lesson, and let the learner choose.
+                    st['detour']={'phase':'proposed','parent_problem':st.get('current_problem',''),'parent_status':st.get('problem_status','none'),'parent_context_id':st.get('context_id'),
+                        'parent_episode_id':st.get('episode_id'),'last_justified':st.get('last_justified',''),'parent_obstacle':st.get('next_obstacle',''),
+                        'topic':offer['topic'],'reported_gap':'A similar difficulty (%s) was tentatively found on %d different problems.'%(offer['tag'],offer['problems']),'problem':''}
+                    st.setdefault('repeated_error_offered',[]).append(offer['tag'])
+                    visible+='\n\nA similar difficulty has come up on %d different problems: %s. That reading is tentative. We can pause for a short lesson and a practice check on it, then return here. Would you like to do that?'%(offer['problems'],offer['topic'])
                 new_goal=text_field(proposed.get('plan_goal',''),6000) if isinstance(proposed.get('plan_goal',''),str) else ''
                 if plan_request and new_goal:live['goal']=new_goal
                 if dumps(plan)!=old_plan or plan_request and new_goal:
@@ -1840,7 +2173,7 @@ class Conversation:
             c.execute("UPDATE chat_requests SET status='processing' WHERE session_id=? AND event_id=?",(sid,supplied))
             c.execute("UPDATE chat_requests SET status='processing' WHERE session_id=? AND event_id=?",(sid,original))
             c.execute('UPDATE chat_sessions SET state=?,revision=revision+1,updated=? WHERE id=?',(dumps(state),time.time(),sid))
-        if request['kind']=='start':self._finish_plan(sid,original)
+        if request['kind'] in ('start','diagnostic'):self._finish_plan(sid,original)
         else:self._process_message(sid,original)
         with self.store.transaction() as c:
             result=c.execute('SELECT status FROM chat_requests WHERE session_id=? AND event_id=?',(sid,original)).fetchone()

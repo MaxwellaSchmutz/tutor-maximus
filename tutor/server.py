@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, kgraph, registry
 from .ai import AIUnavailable, DeepSeek
 from .bank import seed
 from .db import Store, digest, dumps, uid
@@ -25,8 +25,14 @@ from .study import Study
 from .conversation import Conversation
 from .context_upload import ContextUploads, create_context_router
 from .source_digest import SourceDigests
+from .kg_extract import KnowledgeBuilder
+from .curriculum import init_curriculum
 from .source_practice import create_source_practice_router
 from .phone_photo import PhonePhotos, hosted_router
+
+
+PREPARE_WAIT = 900      # seconds a prepare job waits for source maps before asking for a retry
+PREPARE_POLL = 0.5
 
 
 def body_fields(body, allowed, required=()):
@@ -91,6 +97,57 @@ def create_app(root=None, ai_override=None):
         return source_digests.enqueue_course(course_id,retry=body.get('retry') is True)
     limits = defaultdict(deque)
 
+    def prepare_course(course_id, job_id, replenish=False):
+        """One prepare job: source maps, then the course map, then its check, then practice.
+
+        Each stage is named in jobs.result while it runs and listed under 'stages' at the end.
+        A seeded course keeps its reviewed map, so only practice is prepared for it. A stage
+        that cannot finish fails the job and leaves saved work, sources and finished parts alone.
+        """
+        stages = []
+        name = 'source_maps'
+        try:
+            if registry.seeded(course_id):
+                stages.append({'name': 'knowledge_graph', 'status': 'skipped', 'reason': 'This course uses its reviewed course map.'})
+            else:
+                store.finish_job(job_id, 'running', {'message': 'Building source maps…', 'stage': name})
+                state = source_digests.enqueue_course(course_id, retry=replenish)
+                deadline = time.monotonic() + PREPARE_WAIT
+                while state['waiting'] and time.monotonic() < deadline:
+                    time.sleep(PREPARE_POLL)
+                    state = source_digests.status(course_id)
+                    store.finish_job(job_id, 'running', {'message': 'Building source maps…', 'stage': name,
+                                                         'done': state['done_parts'], 'total': state['total_parts']})
+                if state['waiting']:
+                    raise AIUnavailable('Source maps are still being built. Retry preparation when they finish; finished parts are kept.')
+                stages.append({'name': name, 'status': 'done', **{k: state[k] for k in ('ready', 'partial', 'failed', 'total')}})
+                name = 'knowledge_graph'
+                store.finish_job(job_id, 'running', {'message': 'Building the course map…', 'stage': name})
+                built = KnowledgeBuilder(store, conversation.pro, source_digests).build(course_id, job_id)
+                stages.append({'name': name, 'status': built['status'], **{k: built[k] for k in ('added', 'changed', 'retired', 'issues')}})
+                name = 'validate'
+                store.finish_job(job_id, 'running', {'message': 'Checking the course map…', 'stage': name})
+                g = kgraph.graph(store, course_id)
+                pages = {r['id'] for r in store.rows('SELECT p.id FROM source_pages p JOIN course_sources s ON s.id=p.source_id WHERE s.course_id=?', (course_id,))}
+                found = {}
+                for finding in kgraph.validate(g, pages):
+                    found[finding['kind']] = found.get(finding['kind'], 0) + 1
+                stages.append({'name': name, 'status': 'done', 'nodes': len(g['nodes']), 'skills': len(learning.graph_skills(course_id)),
+                               'open_issues': len(g['issues']), 'findings': found})
+        except (AIUnavailable, KeyError, TypeError, ValueError) as exc:
+            stages.append({'name': name, 'status': 'failed'})
+            available = store.one('SELECT id FROM skills WHERE course_id=? LIMIT 1', (course_id,))
+            store.execute('UPDATE courses SET status=? WHERE id=?', ('ready' if available else 'needs_preparation', course_id))
+            message = str(exc) if isinstance(exc, AIUnavailable) else 'The course map could not be built. Existing work is safe. Retry preparation.'
+            store.finish_job(job_id, 'failed', {'message': message, 'stage': name, 'stages': stages})
+            return
+        learning.prepare(course_id, job_id, replenish)
+        job = store.one('SELECT status,result FROM jobs WHERE id=?', (job_id,))
+        stages.append({'name': 'practice', 'status': job['status']})
+        if job['status'] == 'done':
+            init_curriculum(store)      # skills taken from the course map get their concepts and cited pages
+        store.finish_job(job_id, job['status'], {**json.loads(job['result']), 'stages': stages})
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         host = request.headers.get("host", "").split(":")[0]
@@ -125,7 +182,11 @@ def create_app(root=None, ai_override=None):
         chat_route=re.match(r'^/api/courses/([^/]+)/chat-session(?:/([^/]+))?',path)
         if chat_seal:
             own_chat=bool(chat_route and chat_route[1]==chat_seal['course_id'] and (chat_route[2]==chat_seal['id'] or (chat_route[2] is None and request.method=='GET')))
-            if not own_chat and (legacy_help or path.startswith('/v1/') or path.startswith('/assessment-imports') or path=='/api/courses' and request.method!='GET' or re.match(r'^/api/courses/[^/]+/',path)):
+            # The three model views answer {sealed: true} themselves during independent work, with no detail.
+            # A starting-point check is sealed by its own unanswered question; its start request may be replayed and decides for itself.
+            model_view=request.method=='GET' and re.fullmatch(r'/api/courses/[^/]+/(?:learner-model|explain|knowledge-graph)',path) or bool(
+                chat_route and chat_route[1]==chat_seal['course_id'] and chat_route[2]=='diagnostic' and request.method=='POST')
+            if not own_chat and not model_view and (legacy_help or path.startswith('/v1/') or path.startswith('/assessment-imports') or path=='/api/courses' and request.method!='GET' or re.match(r'^/api/courses/[^/]+/',path)):
                 return JSONResponse({'detail':'Return to the active independent conversation before opening other learning material.'},403)
         if chat_route:
             legacy_seal=store.one("SELECT course_id,mode FROM study_sessions WHERE (mode IN ('PROVE','QUIZ','EXAM') OR json_extract(state,'$.loop.independent')=1) AND status NOT IN ('closed','complete','suspended') LIMIT 1")
@@ -232,7 +293,7 @@ def create_app(root=None, ai_override=None):
                 (c_id, body["title"].strip(), body["goal"].strip(), body.get("scope", ""), body.get("deadline", ""), minutes, time.time(), "preparing"))
         if body.get('defer_prepare'):return {"id":c_id,"job_id":None}
         job_id = store.job("prepare", c_id)
-        background.add_task(learning.prepare, c_id, job_id)
+        background.add_task(prepare_course, c_id, job_id)
         return {"id": c_id, "job_id": job_id}
 
     @app.get("/api/courses/{course_id}")
@@ -295,7 +356,7 @@ def create_app(root=None, ai_override=None):
             return {"job_id": existing["id"]}
         job_id = store.job("prepare", course_id)
         store.execute("UPDATE courses SET status='preparing' WHERE id=?",(course_id,))
-        background.add_task(learning.prepare, course_id, job_id, True)
+        background.add_task(prepare_course, course_id, job_id, True)
         return {"job_id": job_id}
 
     @app.post("/api/courses/{course_id}/coach")
@@ -462,6 +523,19 @@ def create_app(root=None, ai_override=None):
     def learning_path(course_id: str):
         return study.path(course_id)
 
+    # Read-only views of the shared learner model. Each answers {sealed: true}, with no detail, during independent work.
+    @app.get('/api/courses/{course_id}/learner-model')
+    def learner_model_view(course_id: str):
+        return conversation.learner_model_view(course_id)
+
+    @app.get('/api/courses/{course_id}/explain')
+    def explain_course(course_id: str):
+        return conversation.explanation(course_id)
+
+    @app.get('/api/courses/{course_id}/knowledge-graph')
+    def knowledge_graph(course_id: str):
+        return conversation.knowledge_graph(course_id)
+
     @app.get('/api/courses/{course_id}/chat-session')
     def latest_conversation(course_id: str):
         return conversation.latest(course_id)
@@ -474,6 +548,11 @@ def create_app(root=None, ai_override=None):
     @app.post('/api/courses/{course_id}/chat-session/initialize')
     def initialize_conversation(course_id: str, body: dict):
         return {'session':conversation.initialize(course_id,body)}
+
+    @app.post('/api/courses/{course_id}/chat-session/diagnostic')
+    def conversation_diagnostic(course_id: str, body: dict):
+        body_fields(body,['event_id'],['event_id'])
+        return {'session':conversation.start_diagnostic(course_id,body)}
 
     @app.post('/api/courses/{course_id}/chat-session/{session_id}/daily-goal')
     def conversation_daily_goal(course_id: str, session_id: str, body: dict):
@@ -509,7 +588,7 @@ def create_app(root=None, ai_override=None):
 
     @app.post('/api/courses/{course_id}/chat-session/{session_id}/mode')
     def conversation_mode(course_id: str,session_id: str,body: dict):
-        body_fields(body,['mode','event_id'],['mode','event_id'])
+        body_fields(body,['mode','hint_level','event_id'],['event_id'])
         return {'session':conversation.change_mode(course_id,session_id,body)}
 
     @app.post('/api/courses/{course_id}/chat-session/{session_id}/end')
@@ -644,6 +723,7 @@ def create_app(root=None, ai_override=None):
         finally:
             if created:temp.unlink(missing_ok=True)
             context_uploads.release_reservation(course_id,reservation['id'])
+        source_digests.enqueue(source_id)       # mapped in the background, like a chat upload; the course map reads these maps
         return {"id":source_id,"message":"Source indexed. Citations use the actual PDF page labels."}
 
     @app.get("/api/courses/{course_id}/responses/{attempt_id}/pages/{page}")

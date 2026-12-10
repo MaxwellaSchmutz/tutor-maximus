@@ -1,5 +1,8 @@
 """Evidence-based colors for the active learning goal; models cannot award badges."""
 import json
+import time
+
+from . import learner_model, ledger
 
 DAY=86400
 LABELS=('Unassessed','Working','Practiced','Retained','Harder work complete')
@@ -12,6 +15,17 @@ IMPORT_LINKS=(
 
 def repaired(event):
     return any(r.get('outcome')=='correct' and r.get('complete') is True for r in event.get('revisions',[]))
+
+
+def estimate_card(est):
+    """One line on how much independent evidence there is and whether it was rechecked later. Never a percentage."""
+    est=est or {};n=est.get('n_effective') or 0
+    if not n:
+        skipped=sum((est.get('tallies') or {}).values())
+        return 'no independent observation yet'+(' (%d recorded, not counted)'%skipped if skipped else '')
+    families=est.get('families') or 0
+    retention={'demonstrated':'retention demonstrated','gap_observed':'a delayed check showed a gap'}.get(est.get('retention'),'retention untested')
+    return '%d independent observation%s, %d task famil%s; %s'%(n,'' if n==1 else 's',families,'y' if families==1 else 'ies',retention)
 
 
 def build_report(store,row,coverage):
@@ -38,11 +52,21 @@ def build_report(store,row,coverage):
         evidence=row['state'].get('import_report',{}).get('evidence',[])
         for i,entry in enumerate(evidence):
             if i<len(IMPORT_LINKS):imported.setdefault(IMPORT_LINKS[i],[]).append(entry)
+    # The shared ledger's counted evidence per requirement: rows for the whole goal and rows for that requirement.
+    now=time.time();counted={};cards={}
+    for o in ledger.observations(store,row['course_id'],dimension='overall'):counted.setdefault(o.skill_id,[]).append(o)
+    def evidence(goal_id,index):
+        rows=[o for o in counted.get(goal_id,[]) if o.facet in ('',str(index))];key=tuple(o.obs_id for o in rows)
+        if key not in cards:     # most requirements share one set of rows, often none
+            est=learner_model.estimate(rows,now,skill_id=goal_id,dimension='overall');n=est['n_effective']
+            cards[key]=(estimate_card(est),'none' if not n else 'thin' if n==1 else 'repeated')
+        return cards[key]
     items=[]
     for goal in coverage.get('goals',[]):
         requirements=[]
         for index,req in enumerate(goal.get('requirements',[])):
             events=req.get('evidence',[]);observed=imported.get((goal['id'],index),[])
+            card,confidence=evidence(goal['id'],index)
             eligible=[e for e in events if e.get('independent') and e.get('outcome')=='correct' and not e.get('assistance')]
             delay_ok=any(e['episode_id'] in retained for e in eligible)
             harder=any(e['episode_id'] in advanced for e in eligible)
@@ -57,6 +81,7 @@ def build_report(store,row,coverage):
             latest_error=latest and latest.get('outcome') in ('incorrect','partial','uncertain')
             has_help=any(e.get('assistance') for e in events) or any(e.get('assisted') for e in observed)
             note=('Proof repaired; a fresh independent check is due.' if latest_error and repaired(latest) else
+                  'The latest grade was uncertain, so it is not counted either way.' if latest_error and latest.get('outcome')=='uncertain' else
                   'Needs practice or justification.' if latest_error else
                   observed[-1].get('note','') if observed and not assessed else
                   'Retained with independently checked harder work.' if level==4 else
@@ -67,6 +92,7 @@ def build_report(store,row,coverage):
                   'Needs practice or justification.' if attempted else 'No assessed attempt yet.')
             requirements.append({'id':req['id'],'text':req['text'],'level':level,'status':LABELS[level],
                 'note':note,'evidence_count':len(events)+len(observed),
+                'estimate':card,'confidence':confidence,
                 'attempts_since_goal':sum(started is not None and (e.get('answered') or 0)>=started for e in events)})
         levels=[r['level'] for r in requirements]
         if not levels:level=0
