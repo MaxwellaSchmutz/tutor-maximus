@@ -1,0 +1,409 @@
+"""Deterministic offline provider for tests and the demo. It never touches the network.
+
+Dispatch is script.get(purpose): a callable receives the context and returns a dict,
+a list is consumed in order, a dict is returned as is. Purposes left unscripted use
+the built-in defaults below, which are pure functions of (purpose, context). A purpose
+with neither raises AssertionError, so a new prompt cannot pass silently.
+
+Conventions of the defaults, ported from the controller test doubles: a learner
+response containing "bad" is graded incorrect, one containing "uncertain" is graded
+uncertain, anything else non-empty is graded correct and complete. These verdicts are
+fixtures for controller behaviour; they say nothing about real mathematical quality.
+"""
+import hashlib
+import re
+from copy import deepcopy
+
+from .ai import AIUnavailable
+from .db import dumps
+
+DIMENSIONS = ("conceptual", "procedural", "notation", "communication")
+SOLUTION_CANARY = "PRIVATE_SOLUTION_CANARY"
+KEY_CANARY = "SOURCE_KEY_CANARY"
+OUTAGE = "Provider temporarily unavailable; original work is saved."
+REPAIR_APPROACHES = ("contrast", "quantifier_map", "concrete_instance", "worked_fragment", "diagram_description", "definition_example")
+HINTS = ["State the immediate goal.", "What equality do you need?", "Recall the definition.",
+         "Take arbitrary inputs.", "Compare their images."]
+
+
+def tag(context, n=4):
+    """Stable letters derived from the whole context: equal contexts give equal task families."""
+    raw = hashlib.sha256(dumps(context).encode()).digest()
+    return "".join(chr(65 + b % 26) for b in raw[:n])
+
+
+def quote(text, limit=40):
+    """A literal substring of text (its first non-empty line, trimmed), or ''."""
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return line.strip()[:limit].rstrip()
+    return ""
+
+
+def dimensions(text, gaps=(), unknown=(), quotes=None):
+    """Per-dimension grader verdicts (plan 3.6) whose quotes are literal substrings of text."""
+    base, out = quote(text), {}
+    for d in DIMENSIONS:
+        q = (quotes or {}).get(d, base)
+        result = "unknown" if d in unknown or not q or q not in str(text) else "gap" if d in gaps else "ok"
+        out[d] = {"result": result, "quote": "" if result == "unknown" else q}
+    return out
+
+
+def graded(response):
+    """(good, uncertain, dimensions) under the fixture convention described in the module docstring."""
+    response = str(response or "")
+    uncertain = "uncertain" in response
+    good = bool(response.strip()) and "bad" not in response
+    if uncertain or not response.strip():
+        return good, uncertain, dimensions(response, unknown=DIMENSIONS)
+    if good:
+        return good, uncertain, dimensions(response)
+    return good, uncertain, dimensions(response, gaps=("conceptual",), unknown=DIMENSIONS[1:], quotes={"conceptual": "bad"})
+
+
+def first_page(context, key):
+    pages = context.get(key) or []
+    return [pages[0]["id"]] if pages and isinstance(pages[0], dict) and "id" in pages[0] else []
+
+
+def checked_homework(context):
+    return {"checked_ids": [h["id"] for h in context.get("homework", [])], "matches": [], "uncertain": False}
+
+
+def comprehension_prepare(context):
+    code = tag(context)
+    independent = context["mode"] in ("PROVE", "QUIZ", "EXAM")
+    repair = context.get("repair")
+    stages = ["contrast", "explain", "generate", "apply"]
+    if repair:
+        stages = [context["needed_stage"]]
+    if independent:
+        stages = ["apply"] * context["count"]
+    questions = []
+    for i, stage in enumerate(stages):
+        kind = "proof" if independent or stage in ("generate", "apply") else "explanation" if repair or stage == "explain" else "choice"
+        if independent and context.get("exercise_kind") == "definition":
+            kind = "definition"
+        if independent and context.get("exercise_kind") == "application":
+            kind = "explanation"
+        questions.append({"stage": stage, "kind": kind,
+            "prompt": f"For the {code}{chr(65 + i)} task, decide whether the stated map is injective and justify your answer.",
+            "choices": ["Distinct inputs may share an output", "Distinct inputs have distinct outputs"] if kind == "choice" else [],
+            "answer": "Distinct inputs have distinct outputs" if kind == "choice" else "a complete valid argument",
+            "rubric": "Require the conclusion from arbitrary legal inputs, allowing equivalent arguments.",
+            "family": f"family-{code}-{i}", "hints": list(HINTS), "solution": SOLUTION_CANARY})
+        if context["mode"] == "EXAM" and context.get("exam_blueprint"):
+            questions[-1]["topic_id"] = context["exam_blueprint"][i]
+    return {"map": [] if independent else ["Compare inputs and outputs."],
+            "ideas": [] if independent else [{"title": "Input collisions", "intuition": "A collision merges inputs.",
+                                              "formal": "Equal images imply equal inputs.", "why": "It distinguishes injective maps."}],
+            "target": "Determine injectivity from the definition.", "known": [], "obstacle": "Check the implication being used.",
+            "citation_ids": first_page(context, "accessed_book_pages"), "questions": questions, "parking": []}
+
+
+def comprehension_grade(context):
+    good, uncertain, dims = graded(context.get("response"))
+    return {"correct": good, "complete": good, "uncertain": uncertain, "substantive": True,
+            "error_tag": "none" if good else "direction", "useful_quote": "", "broken_quote": "" if good else "bad",
+            "reason": "" if good else "You assumed the requested conclusion.",
+            "question": "" if good else "Which claim are you allowed to assume?",
+            "conceptual": good, "generation": good, "application": good, "dimensions": dims}
+
+
+def goal_prepare(context):
+    code = "sample" + tag(context)
+    phase, independent = context["phase"], context["independent"]
+    contract = context.get("goal_contract") or {}
+    prompt = f"For {code}, decide the stated property of the map and justify your answer."
+    if phase == "original" and contract.get("id") == "m290.relation_diagrams":
+        prompt = f"Let R={{(1,2),(1,3)}} for {code}. Decide whether R is a function, and justify your answer."
+    if phase == "probe":
+        prompt = f"For diagnostic {code}, which claim is an assumption rather than the requested conclusion?"
+    if phase == "repair":
+        prompt = f"For repair {code}, explain why each chosen element belongs to the permitted input set."
+    approach = "definition_example"
+    if phase == "repair":   # a repair must not repeat a teaching approach already tried
+        used = context.get("approaches_used") or []
+        approach = next((x for x in REPAIR_APPROACHES if x not in used), REPAIR_APPROACHES[0])
+    return {"map": [] if independent or phase == "probe" else ["Interpret the legal inputs and outputs."],
+            "ideas": [] if independent or (phase == "probe" and not context.get("learner_question")) else [
+                {"title": "The needed distinction", "intuition": "Compare legal inputs.",
+                 "formal": "Use the stated assumptions.", "why": "It resolves the current step."}],
+            "target": contract.get("target", ""), "known": [], "obstacle": context.get("focus", ""),
+            "citation_ids": first_page(context, "book_pages"),
+            "questions": [{"stage": "apply", "kind": "proof", "prompt": prompt, "choices": [], "answer": "valid argument",
+                "rubric": "Accept a complete valid argument.", "family": code,
+                "hints": ["State the goal.", "Which input is legal?", "Recall the definition.",
+                          "Compare arbitrary inputs.", "Use their image equality."],
+                "solution": SOLUTION_CANARY, "covers_target": True, "variation": phase + " changed conditions",
+                "approach": approach}], "parking": []}
+
+
+def goal_content_check(context):
+    return {"valid": True, "scope_fit": True, "unfamiliar": True, "focused": True, "solution_complete": True,
+            "probe_safe": True, "covers_target": True, "different_approach": True,
+            "requirements": [{"index": i, "assessed": True, "reason": "Demo fixture."}
+                             for i, _ in enumerate((context.get("goal") or {}).get("requirements", []))], "issues": []}
+
+
+def reserved_check(context):
+    return {"distinct": True, "uncertain": False, "teaching_safe": True, "matches": [],
+            "checked_questions": [{"index": q["index"], "distinct": True} for q in context.get("questions", [])]}
+
+
+def independent_review(context):
+    good, uncertain, dims = graded(context.get("response"))
+    return {"valid": good, "complete": good, "uncertain": uncertain,
+            "assesses_requirement": bool(context.get("requested_specific_requirement")),
+            "reason": "" if good and not uncertain else "A step of the submission is unresolved.", "dimensions": dims}
+
+
+def detour_assessment(context):
+    good, uncertain, _ = graded(context.get("response"))
+    return {"correct": good, "complete": good, "uncertain": uncertain, "reason": ""}
+
+
+def conversation_plan(context):
+    goal = quote(context.get("daily_goal"), 120)
+    return {"steps": [{"title": "Work on: " + goal if goal else "Recognize the definition", "note": "Unassessed"},
+                      {"title": "Check it without help", "note": "Unassessed"}],
+            "opening": "What is the next step?", "current_problem": "", "next_obstacle": "Choose the next step.",
+            "generated_problem": "", "citation_ids": []}
+
+
+def conversation_reply(context):
+    """A neutral turn: it assesses nothing, keeps the saved problem and asks one question."""
+    return {"reply": "Noted. What is your next step?", "intent": "question", "step_action": "stay", "current_problem": "",
+            "last_justified": "", "next_obstacle": "Continue the saved task.", "problem_status": "open",
+            "assistance": "none", "correctness": "not_assessed", "skill": "", "citation_ids": [],
+            "generated_problem": "", "detour_action": "none", "detour_topic": "", "plan_updates": [],
+            "error_tag": "none", "broken_quote": "", "suspected_cause": "",
+            "dimensions": dimensions(context.get("learner_message"), unknown=DIMENSIONS)}
+
+
+def rubric_grade(context):
+    good, uncertain, dims = graded(context.get("response"))
+    return {"complete": good, "correct": good, "uncertain": uncertain, "error_tag": "none" if good else "unsupported_step",
+            "first_unsupported_quote": "" if good else "bad",
+            "criteria": {"domains": True, "logic": True, "justification": good, "conclusion": good}, "dimensions": dims}
+
+
+def context_router(context):
+    skills = context.get("skills") or []
+    return {"action": "lesson", "skill_id": skills[0]["id"] if skills else "", "reason_code": "foundation"}
+
+
+def lesson_retrieval_check(context):
+    good, uncertain, _ = graded(context.get("response"))
+    return {"outcome": "uncertain" if uncertain else "correct" if good else "needs_work"}
+
+
+def lesson_preparation(context):
+    concept = quote(context.get("concept"), 120) or "this concept"
+    return {"lesson": f"A short worked illustration of {concept}, using a different finite example.",
+            "check_question": f"In your own words, what does {concept} require?",
+            "check_answer": "The defining condition, stated for arbitrary legal inputs.",
+            "followups": {"correct": "That matches the definition.", "needs_work": "Compare your statement with the definition.",
+                          "uncertain": "Explain the reading in your own words."}}
+
+
+def historical_import(context):
+    text = quote(context.get("text"), 200) or "synthetic prompt"
+    skills = context.get("skills") or []
+    first = skills[0] if skills else ""
+    return {"document_role": "student_work", "transcription": "", "items": [
+        {"question_ref": "Q1", "prompt": text, "student_work": text, "instructor_marks": "", "official_key": KEY_CANARY,
+         "skill_id": first.get("id", "") if isinstance(first, dict) else str(first), "bounds": [0, 0, 1, 1],
+         "interpretation": "Possible input layer error", "alternatives": ["notation"], "uncertain": True}]}
+
+
+def course_preparation(context):
+    """A schema-valid synthetic pack: 2 skills, 5 recognition, 2 problem and 3 definition items."""
+    title = quote((context.get("course") or {}).get("title"), 60) or "the course"
+    skills = [{"slug": "core", "label": f"Core ideas of {title}", "description": "State and recognise the central definitions.", "prerequisites": []},
+              {"slug": "application", "label": f"Applying {title}", "description": "Use the definitions on a new case.", "prerequisites": ["core"]}]
+    def item(kind, n, slug):
+        body = {"skill_slug": slug, "kind": kind, "prompt": f"[{title}] Synthetic {kind} question {n}: which statement is the definition?",
+                "choices": [], "answer": "The defining condition.", "solution": SOLUTION_CANARY,
+                "rubric": "Accept the defining condition in any equivalent wording.",
+                "hints": ["Recall the definition.", "Check each condition against it."],
+                "lesson": f"A short illustration for {title}, item {n}."}
+        if kind == "recognition":
+            wrong = [f"Distractor {n}.{k}" for k in range(3)]
+            body["answer"] = f"Definition {n}"
+            body["choices"] = wrong[:n % 4] + [body["answer"]] + wrong[n % 4:]
+        return body
+    items = [item("recognition", n, "core" if n < 3 else "application") for n in range(5)]
+    items += [item("problem_frq", n, "application") for n in range(2)] + [item("definition_frq", n, "core") for n in range(3)]
+    return {"skills": skills, "items": items}
+
+
+def source_digest_flash(context):
+    units = []
+    for part in context.get("parts", []):
+        text = str(part.get("text") or "")
+        words = list(dict.fromkeys(w.lower() for w in re.findall(r"[A-Za-z]{5,}", text)))
+        units.append({"id": part["id"], "summary": text.strip()[:100] or "Rendered page " + str(part["id"]),
+                      "topics": words[:4], "definitions": [], "exercise_refs": [], "uncertainties": []})
+    return {"units": units}
+
+
+def source_digest_pro(context):
+    nodes = context.get("nodes", [])
+    topics = list(dict.fromkeys(t for n in nodes for t in n.get("topics", []) if isinstance(t, str)))
+    return {"input_ids": [n["id"] for n in nodes], "summary": "Source map of " + str(context.get("source", "the source")),
+            "topics": topics[:12], "uncertainties": []}
+
+
+def kg_consolidate(context):
+    """One concept node per distinct topic and one definition node per definition in the supplied units.
+
+    Reuses an existing id when a label matches; proposes no prerequisite. Scenarios that need
+    contradictions, prerequisites or unsupported claims script this purpose.
+    """
+    existing = {str(n.get("label", "")).casefold(): n.get("id") for n in context.get("existing", []) if isinstance(n, dict)}
+    nodes = {}
+    for unit in context.get("units", []):
+        if not isinstance(unit, dict):
+            continue
+        page = unit.get("page_id")
+        for kind, key in (("concept", "topics"), ("definition", "definitions")):
+            for label in unit.get(key, []):
+                if not isinstance(label, str) or not label.strip():
+                    continue
+                node = nodes.setdefault((kind, label.casefold()), {"label": label.strip()[:200], "kind": kind,
+                    "dimension": "conceptual", "summary": str(unit.get("summary", ""))[:300], "sources": [], "requires": []})
+                if existing.get(label.casefold()):
+                    node["id"] = existing[label.casefold()]
+                if page and page not in node["sources"]:
+                    node["sources"].append(page)
+    return {"nodes": list(nodes.values()), "expectations": []}
+
+
+def asia_assess(context):
+    """Algorithm is read from the plan and the other factors from the code; syntax follows the parser."""
+    plan, code = str(context.get("plan") or ""), str(context.get("python") or "")
+    observations = {}
+    for factor in context.get("factors", []):
+        name = factor if isinstance(factor, str) else factor.get("id") or factor.get("label")
+        syntax = name in ("Python syntax", "py.syntax")
+        text = plan if name in ("Algorithm", "py.algorithm") else code
+        q = quote(text)
+        if not q:
+            observations[name] = {"result": "unknown", "quote": "", "reason": "Nothing was submitted for this factor."}
+        elif syntax and context.get("parser_error"):
+            observations[name] = {"result": "gap", "quote": q, "reason": str(context["parser_error"])}
+        elif not syntax and "bad" in text:
+            observations[name] = {"result": "gap", "quote": "bad", "reason": "The marked step does not do what the task requires."}
+        else:
+            observations[name] = {"result": "success", "quote": q, "reason": "Shown in the submitted work."}
+    return {"observations": observations, "feedback": "Compare each line of your Python with the step of the plan it implements.",
+            "next_task": asia_practice(context)["task"]}
+
+
+def asia_practice(context):
+    code = tag(context).lower()
+    focus = context.get("focus") or "the observed gap"
+    return {"task": f"Practice for {focus}: write tidy_{code}(values) that returns the items of values that are not None, "
+                    f"in their original order. An empty list returns []. Example: tidy_{code}([3, None, 5]) returns [3, 5]."}
+
+
+def asia_hint(context):
+    error = context.get("parser_error")
+    return {"hint": f"Python stopped reading here: {error}. Check that line before anything else." if error
+            else "Trace your plan on the smallest example by hand, then compare each value with what your code computes."}
+
+
+def fixed(value):
+    return lambda context: deepcopy(value)
+
+
+DEFAULTS = {
+    # Math 290 topic and goal loops (tests/test_comprehension.py, tests/test_goal_loop.py doubles).
+    "comprehension_prepare": comprehension_prepare,
+    "comprehension_content_check": fixed({"valid": True, "fits_scope": True, "unfamiliar": True, "issues": []}),
+    "comprehension_grade": comprehension_grade,
+    "comprehension_feedback_check": fixed({"safe": True, "focuses_foundation": True, "mathematically_valid": True, "non_revealing": True}),
+    "comprehension_independent_review": independent_review,
+    "comprehension_reading_consistency": fixed({"consistent": False, "uncertain": True}),
+    "goal_prepare": goal_prepare,
+    "goal_content_check": goal_content_check,
+    "goal_help_disclosure_check": fixed({"safe": True, "complete_parent_solution": False, "help_request_addressed": True,
+                                         "mathematically_correct": True, "reason": "Demo fixture."}),
+    "independent_statement_edit": lambda context: {"conditions_unchanged": True,
+        "questions": [{"index": q["index"], "prompt": q["prompt"]} for q in context.get("questions", [])]},
+    "reserved_source_read": lambda context: {"pages": [{"page_id": p["page_id"], "status": "no_question", "problems": []}
+                                                        for p in context.get("pages", [])]},
+    "reserved_problem_check": reserved_check,
+    "reserved_equivalence_check": reserved_check,
+    "learner_history_novelty": lambda context: {"distinct": True, "uncertain": False,
+                                                "compared_ids": [p["id"] for p in context.get("previous", [])]},
+    "vision_transcription": fixed({"transcription": r"\(f(x)=f(y)\)", "readable": True, "uncertain_symbols": [], "regions": []}),
+    # Chat (tests/chat_evals/test_state_invariants.py ScriptedReviewer, tests/test_focused_thread.py Tutor).
+    "conversation_plan": conversation_plan,
+    "conversation_reply": conversation_reply,
+    "conversation_review": fixed({**{k: True for k in ("safe", "mathematically_sound", "follows_plan", "responds_to_user",
+        "keeps_place", "one_focused_question", "homework_safe", "no_independent_cues", "assessment_supported")}, "issues": []}),
+    "conversation_prefix_review": fixed({"formal_prefix": True, "stops_before_unresolved": True,
+                                         "uses_only_established_steps": True, "uncertain": False, "issues": []}),
+    "conversation_progress_check": fixed({"advances": True, "does_not_repeat": True, "uncertain": False, "issues": []}),
+    "conversation_independent_review": independent_review,
+    "conversation_detour_assessment": detour_assessment,
+    "conversation_homework_equivalence": checked_homework,
+    "conversation_retention_review": fixed({"same_specific_skill": True, "both_require_skill": True,
+                                            "different_tasks": True, "uncertain": False}),
+    "conversation_skill_mapping": fixed({"assesses_requirement": True, "uncertain": False}),
+    "conversation_challenge_level": fixed({"valid": True, "course_fit": True, "harder_than_standard": False,
+                                           "uncertain": False, "reason": "An ordinary course-level instance."}),
+    # Classic engine and course preparation (tests/test_service.py FakeAI).
+    "rubric_grade": rubric_grade,
+    "tutor_context_router": context_router,
+    "transcription_consistency": fixed({"consistent": False, "uncertain": True}),
+    "historical_import": historical_import,
+    "lesson_retrieval_check": lesson_retrieval_check,
+    "lesson_preparation": lesson_preparation,
+    "lesson_critique": fixed({"acceptable": True}),
+    "course_homework_guard": checked_homework,
+    "course_preparation": course_preparation,
+    "course_pack_critique": fixed({"acceptable": True, "issues": []}),
+    "course_pack_repair": lambda context: deepcopy(context.get("pack", {})),
+    "course_pack_recheck": fixed({"acceptable": True, "issues": []}),
+    "connection_test": fixed({"connected": True}),
+    # Source maps and knowledge extraction.
+    "source_digest_flash": source_digest_flash,
+    "source_digest_pro": source_digest_pro,
+    "kg_consolidate": kg_consolidate,
+    "kg_conflict_check": fixed({"verdict": "consistent", "quotes": []}),
+    # Python tutor.
+    "asia_assess": asia_assess,
+    "asia_practice": asia_practice,
+    "asia_hint": asia_hint,
+}
+
+
+class DemoProvider:
+    configured = True
+    model = "demo-fake"
+
+    def __init__(self, script=None, fail=None):
+        self.script = {k: list(v) if isinstance(v, list) else v for k, v in (script or {}).items()}
+        self.fail = set(fail or ())     # purposes that raise AIUnavailable; "*" fails every purpose
+        self.calls = []                 # (purpose, context), in order, including failed calls
+
+    def complete(self, purpose, system, context, images=None, max_tokens=3500):
+        self.calls.append((purpose, context))
+        if purpose in self.fail or "*" in self.fail:
+            raise AIUnavailable(OUTAGE)
+        entry = self.script.get(purpose, DEFAULTS.get(purpose))
+        if entry is None:
+            raise AssertionError("Unscripted purpose " + str(purpose))
+        if callable(entry):
+            result = entry(context)
+        elif isinstance(entry, list):
+            if not entry:
+                raise AssertionError("Script exhausted for purpose " + str(purpose))
+            result = entry.pop(0)
+        else:
+            result = entry
+        return deepcopy(result)

@@ -11,3 +11,6 @@ __pycache__
 .pytest_cache
 node_modules
 *.zip
+Asias_class
+example
+docs
