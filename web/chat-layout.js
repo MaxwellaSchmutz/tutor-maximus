@@ -41,11 +41,11 @@ export function sourceNotice(d){
  if(!d)return '';
  if(d.checking)return '<div class="chat-source-status" role="status"><span class="source-spinner" aria-hidden="true"></span><div><strong>Wait — checking saved materials</strong><span>Loading source maps.</span></div></div>';
  if(d.waiting){
-  const phases=[...new Set((d.sources||[]).filter(x=>x.status==='running').map(x=>x.phase==='pro'?'Pro is building source maps':'Flash is structuring source content'))];
+  const phases=[...new Set((d.sources||[]).filter(x=>x.status==='running').map(x=>x.phase==='pro'?'Building source maps':'Structuring source content'))];
   const mapped=(d.sources||[]).filter(x=>['ready','partial'].includes(x.status)).length;
   return '<div class="chat-source-status" role="status"><span class="source-spinner" aria-hidden="true"></span><div><strong>Wait — preparing your materials</strong><span>'+esc(phases.join(' · ')||'Sources are queued')+'. '+(d.done_parts||0)+'/'+(d.total_parts||0)+' readable parts structured; '+mapped+'/'+(d.total||0)+' source maps finished.</span></div></div>';
  }
  if(d.failed)return '<div class="chat-source-status source-warning" role="alert"><div><strong>'+d.failed+' source '+(d.failed===1?'map needs':'maps need')+' a retry</strong><span>'+esc(d.error||'Original files and completed parts are saved.')+'</span>'+(d.sources||[]).filter(x=>x.status==='failed').map(x=>'<span>'+esc(x.name)+': '+esc(x.error)+'</span>').join('')+'</div><button class="chat-small-button" data-digest-retry>Retry</button></div>';
- if(d.partial)return '<details class="source-partial"><summary>'+d.partial+' '+(d.partial===1?'source has':'sources have')+' unread or unconfirmed content</summary><p>Readable text has been structured by Flash and mapped by Pro. Images and diagrams below have not been fully digested.</p>'+d.sources.filter(x=>['partial','unreadable'].includes(x.status)).map(x=>'<p>'+esc(x.name)+' · '+(x.unreadable||0)+' '+(x.unreadable===1?'page':'pages')+' need review</p>').join('')+'<button class="chat-small-button" data-resume-materials>Review materials</button></details>';
+ if(d.partial)return '<details class="source-partial"><summary>'+d.partial+' '+(d.partial===1?'source has':'sources have')+' unread or unconfirmed content</summary><p>Readable text has been structured and mapped. Images and diagrams below have not been fully digested.</p>'+d.sources.filter(x=>['partial','unreadable'].includes(x.status)).map(x=>'<p>'+esc(x.name)+' · '+(x.unreadable||0)+' '+(x.unreadable===1?'page':'pages')+' need review</p>').join('')+'<button class="chat-small-button" data-resume-materials>Review materials</button></details>';
  return '';
 }

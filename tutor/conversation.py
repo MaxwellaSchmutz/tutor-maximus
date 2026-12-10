@@ -37,7 +37,7 @@ INDEPENDENT = {'PROVE', 'QUIZ', 'EXAM'}
 DAY = 86400
 RETURN_INTERVAL = 16 * 3600
 PRO_MODEL = 'deepseek-v4-pro'
-FLASH_MODEL = 'deepseek-flash'
+FLASH_MODEL = PRO_MODEL  # 'flash' names the auxiliary role, not a model; config.FLASH_MODEL overrides
 IMPORTED_BOARD_SKILLS = {
     'imported.board.relations':'Count possible relations between finite sets',
     'imported.board.equivalence':'Count possible equivalence relations via partitions',

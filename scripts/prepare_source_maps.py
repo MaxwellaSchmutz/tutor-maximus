@@ -16,7 +16,7 @@ parser.add_argument('--data', type=Path, default=Path('data'))
 parser.add_argument('--course', default='math290')
 args = parser.parse_args()
 store=Store(args.data)
-worker=SourceDigests(store,DeepSeek(store,model=getattr(config,'FLASH_MODEL','deepseek-flash')),DeepSeek(store,model=getattr(config,'COORDINATOR_MODEL','deepseek-v4-pro')))
+worker=SourceDigests(store,DeepSeek(store,model=config.FLASH_MODEL),DeepSeek(store,model=config.COORDINATOR_MODEL))
 try:
     worker.enqueue_course(args.course,retry=True)
     while True:
