@@ -1,8 +1,15 @@
-"""Resumable Flash -> Pro source maps. Originals remain the authority.
+"""Resumable two-pass source maps. Originals remain the authority.
+
+Pass one indexes each bounded part; pass two merges those indexes into a compact
+overview. 'flash' and 'pro' name those two roles, not models: both default to the
+same configured model (tutor.config). VERSION keeps its historical value because
+changing it would discard every saved map.
 
 Every readable character is assigned to a bounded part. Neither a summary nor
 a completed job asserts that unread images were understood or math was verified.
 Private key/work maps are never exposed as ordinary tutoring context.
+A map left unfinished by a restart is marked 'interrupted' and queued again on
+startup; parts already indexed are reused.
 """
 import hashlib
 import base64
@@ -53,6 +60,18 @@ class SourceDigests:
                 source_id UNINDEXED,part_id UNINDEXED,page_id UNINDEXED,text);
             ''')
             c.execute("UPDATE source_digests SET status='interrupted',error='Source preparation was interrupted. Resume to use the saved work.' WHERE status IN ('queued','running')")
+            interrupted=[r['source_id'] for r in c.execute('''SELECT d.source_id FROM source_digests d
+                JOIN sqlite_master m ON m.type='table' AND m.name='course_sources' WHERE d.status='interrupted' ''')]
+        # Resume off the startup path: computing a manifest reads the original file.
+        if interrupted:self.pool.submit(self._resume,interrupted)
+
+    def _resume(self,source_ids):
+        for source_id in source_ids:
+            try:
+                source=self._source(source_id)
+                if source and not json.loads(source['metadata']).get('deferred'):self.enqueue(source_id)
+            except Exception:
+                pass # The row stays 'interrupted'; a manual retry is still available.
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)

@@ -52,7 +52,10 @@ def init_curriculum(store):
                 topics=[(f"math290.{key}",label,kind,n,[f"math290.{p}" for p in pre],{"source_pages":pages,"keywords":keywords,"scope":"Current Math 290 scope; proof methods applied to its problems"})
                         for n,(key,label,kind,pages,keywords,pre) in enumerate(MATH_TOPICS)]
             else:
-                topics=[(s["id"],s["label"],"concept",s["position"],json.loads(s["prerequisites"]),{"source_pages":[],"keywords":s["label"].lower().split(),"scope":course["scope"]})
+                # A skill taken from the course map starts with the pages its node cites.
+                from .kg_extract import node_pages
+                cited=node_pages(c,course["id"])
+                topics=[(s["id"],s["label"],"concept",s["position"],json.loads(s["prerequisites"]),{"source_pages":cited.get(s["id"],[]),"keywords":s["label"].lower().split(),"scope":course["scope"]})
                         for s in c.execute("SELECT * FROM skills WHERE course_id=?",(course["id"],))]
             for topic_id,label,kind,pos,pre,settings in topics:
                 c.execute("INSERT OR IGNORE INTO concepts VALUES (?,?,?,?,?,?,?)",(topic_id,course["id"],label,kind,pos,dumps(pre),dumps(settings)))

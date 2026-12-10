@@ -26,7 +26,8 @@ LIMIT_BYTES = 5_000_000_000
 CHUNK_BYTES = 8 * 1024 * 1024
 TEXT_UNIT = 12_000
 ROLES = {'book', 'notes', 'practice', 'assessment', 'key', 'learner_work'}
-EXTENSIONS = {'.pdf', '.txt', '.md', '.markdown', '.png', '.jpg', '.jpeg', '.webp'}
+# Everything that is not a PDF or an image is read as UTF-8 text, so source code is a text source.
+EXTENSIONS = {'.pdf', '.txt', '.md', '.markdown', '.py', '.png', '.jpg', '.jpeg', '.webp'}
 
 
 class UploadCancelled(Exception):
@@ -117,7 +118,7 @@ class ContextUploads:
         if not isinstance(name,str) or not name.strip() or len(name)>255 or '/' in name or '\\' in name or '\x00' in name:
             raise HTTPException(422,'Use a valid file name.')
         if Path(name).suffix.lower() not in EXTENSIONS:
-            raise HTTPException(422,'Use a PDF, UTF-8 text, Markdown, PNG or JPEG file.')
+            raise HTTPException(422,'Use a PDF, UTF-8 text, Markdown, Python, PNG or JPEG file.')
         if type(size) is not int or not 0 < size <= LIMIT_BYTES:
             raise HTTPException(422,'File size must be between 1 byte and 5 GB.')
         if role not in ROLES: raise HTTPException(422,'Choose a valid source type.')
@@ -226,6 +227,9 @@ class ContextUploads:
                 c.execute('DELETE FROM context_protected_fts WHERE protected_id IN (SELECT id FROM context_protected WHERE source_id=?)',(source_id,))
                 c.execute('DELETE FROM context_protected WHERE source_id=?',(source_id,))
                 c.execute('DELETE FROM context_upload_fts WHERE source_id=?',(source_id,))
+                # Course-map nodes that only this material supported are retired, never deleted.
+                from .kg_extract import retire_for_pages
+                retire_for_pages(c,course_id,[p['id'] for p in c.execute('SELECT id FROM source_pages WHERE source_id=?',(source_id,)).fetchall()])
                 c.execute('DELETE FROM source_pages WHERE source_id=?',(source_id,))
                 c.execute('DELETE FROM course_sources WHERE id=? AND course_id=?',(source_id,course_id))
             c.execute('DELETE FROM context_upload_chunks WHERE upload_id=?',(upload_id,))
