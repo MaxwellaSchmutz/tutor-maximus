@@ -12,6 +12,7 @@ from copy import deepcopy
 
 from fastapi import HTTPException
 
+from . import math_evidence,registry
 from .ai import AIUnavailable
 from .db import dumps,uid,digest
 from .goals290 import initialize,goals,goal
@@ -141,12 +142,14 @@ class GoalLoop:
 
     def path(self,course_id):
         records=[]
+        # Derived from the observations themselves, so a disputed or rechecked success stops counting.
+        successes={r['goal_id']:r['n'] for r in self.store.rows("SELECT goal_id,COUNT(*) AS n FROM goal_observations WHERE independent=1 AND outcome='correct' GROUP BY goal_id")}
         for g in goals(self.store,course_id):
             m=self.store.one('SELECT * FROM goal_model WHERE goal_id=?',(g['id'],));b=json.loads(m['body'])
             color={'unassessed':'unassessed','needs_work':'red','developing':'orange','deferred':'orange','ready':'yellow','retained':'green'}[m['status']]
             records.append({**g,'status':m['status'],'color':color,'retention':m['retention'],'review_due':m['review_due'],
                 'reason':b.get('conclusion','No observed work for this capability; understanding is unknown.'),
-                'independent_successes':b.get('independent_successes',0),'last_practice':m['last_practice']})
+                'independent_successes':successes.get(g['id'],0),'last_practice':m['last_practice']})
         return {'goals':records,'recommendation':self.scheduler.choose(course_id),'scope':'Doud–Nielsen §§24–28' if course_id=='math290' else '',
             'exercise_count':len({r.split('(')[0] for g in records for r in g['exercises']}),'student_model':self.model(course_id)}
 
@@ -171,7 +174,10 @@ class GoalLoop:
         gid=q['performance_goal_id'];outcome='uncertain' if v['uncertain'] else 'correct' if correct else 'needs_work'
         conf=c.execute('SELECT value FROM goal_confidence WHERE attempt_id=?',(r['id'],)).fetchone()
         c.execute('INSERT OR IGNORE INTO goal_observations VALUES (?,?,?,?,?,?,?,?,?,?)',(r['id'],gid,'exam',int(independent),outcome,conf[0] if conf else None,'[]',q['prompt'][:1000],'unresolved' if v['uncertain'] else 'provisional AI exam assessment',r['created']))
-        if rechecking:c.execute('UPDATE goal_observations SET outcome=?,independent=0,assessment_uncertainty=? WHERE attempt_id=?',(outcome,'rechecked; provisional',r['id']))
+        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent,helps=[],homework=False,grader_model=getattr(self.ai,'model',None))
+        if rechecking:
+            c.execute('UPDATE goal_observations SET outcome=?,independent=0,assessment_uncertainty=? WHERE attempt_id=?',(outcome,'rechecked; provisional',r['id']))
+            math_evidence.void(c,'goal_observation',r['id'],'rechecked; the first assessment no longer counts')
         m=dict(c.execute('SELECT * FROM goal_model WHERE goal_id=?',(gid,)).fetchone());b=json.loads(m['body'])
         status=m['status'];retention=m['retention']
         if not v['uncertain']:
@@ -182,7 +188,7 @@ class GoalLoop:
             else:
                 status='needs_work';retention='gap_observed' if retention=='demonstrated' else retention
                 b['conclusion']='An exam response exposed an unresolved step: '+v.get('reason','The specific cause needs a focused diagnostic.')
-                c.execute('INSERT INTO goal_hypotheses VALUES (?,?,?,?,?,?,?,?)',(uid(),gid,r['id'],v.get('reason','Cause not established.'),dumps(['Unavailable definition.','Invalid inference or incomplete justification.','Different strategy or interpretation.']),v.get('broken_quote',''),'tentative; focused check required',time.time()))
+                c.execute('INSERT INTO goal_hypotheses VALUES (?,?,?,?,?,?,?,?)',(uid(),gid,r['id'],v.get('reason','Cause not established.'),dumps(math_evidence.alternatives(v.get('dimensions'),registry.profile(c,a['course_id'])['dimension_guide']) if math_evidence.gap_dimensions(v.get('dimensions')) else ['Unavailable definition.','Invalid inference or incomplete justification.','Different strategy or interpretation.']),v.get('broken_quote',''),'tentative; focused check required',time.time()))
             c.execute('UPDATE goal_model SET status=?,retention=?,body=?,updated=? WHERE goal_id=?',(status,retention,dumps(b),time.time(),gid))
         self.practice(c,gid)
 
@@ -264,6 +270,8 @@ class GoalLoop:
                 a['mode']='HOMEWORK';s['homework']=q['prompt'];lp['homework']=True
                 c.execute('UPDATE goal_observations SET independent=0 WHERE attempt_id IN (SELECT id FROM study_attempts WHERE session_id=?)',(a['id'],))
                 c.execute('UPDATE comprehension_evidence SET independent=0 WHERE attempt_id IN (SELECT id FROM study_attempts WHERE session_id=?)',(a['id'],))
+                for earlier in c.execute('SELECT id FROM study_attempts WHERE session_id=?',(a['id'],)).fetchall():
+                    for source in ('goal_observation','comprehension'):math_evidence.downgrade(c,source,earlier[0],'identified as homework')
                 c.execute("UPDATE goal_model SET status='developing',retention='unknown',body=? WHERE goal_id=?",(dumps({'conclusion':'Identified as homework. This session cannot establish independent performance.'}),lp['goal_id']))
             elif lp['independent'] and not s.get('first_graded') and not literal_help_request(text):
                 s['feedback']='Record the complete attempt, or use “End check; teach this step” to request assistance.'
@@ -313,10 +321,11 @@ class GoalLoop:
         c.execute('INSERT INTO goal_help_content VALUES (?,?)',(aid,dumps(content)))
 
     def prepare(self,sid,reason='initial',learner_question='',generation_try=0,validation_feedback=None):
-        from .study import CONTRACT,canonical,clean
+        from .study import contract_for,canonical,clean
         from .reserved import INSTRUCTION,reference_pages
         from .practice_designs import DESIGNS
         a=self.study.session(sid);s=a['state'];loop=s['loop'];g=loop['contract'];phase=loop['phase']
+        CONTRACT=contract_for(a['course_id']);scope=registry.profile(self.store,a['course_id'])['scope_label']
         requested_help=loop.get('pending_teaching_question','') if phase=='probe' else ''
         if requested_help:learner_question=requested_help
         pages=self.pages(a);exercises=self.sources.exercises(a['course_id'],g['exercises'])
@@ -352,7 +361,7 @@ For probe: give a focused question distinguishing the candidate causes, without 
                 'book_pages':reference_pages(pages),'private_citation_ids':[p['id'] for p in pages],
                 'fresh_task_design':DESIGNS.get(g['id'].removeprefix('m290.'),''),
                 'skill_blueprint':{'target':g['target'],'requirements':g.get('requirements',[]),'variations':g['variations']},'avoid_questions':avoid,'learner_question':learner_question if teach_requested else '', 'feedback_context':learner_question if not teach_requested else '',
-                'scope':'Sections 24–28; use earlier definitions only to repair a prerequisite. No section 29+ content.'},max_tokens=4800)
+                'scope':(scope+' ' if scope else '')+'Use earlier material only to repair a prerequisite. Nothing beyond this scope.'},max_tokens=4800)
             # A saved relation question is the later application, not another
             # requirement to bundle into the prerequisite check. Preserve the
             # original frozen stopping point for audit, then test just the rule.
@@ -560,7 +569,10 @@ For probe: give a focused question distinguishing the candidate causes, without 
         # First submissions and revisions remain immutable in study_attempts.
         c.execute('INSERT OR IGNORE INTO goal_observations VALUES (?,?,?,?,?,?,?,?,?,?)',(r['id'],gid,phase,int(independent),outcome,confidence[0] if confidence else None,dumps(helps),q.get('variation',''),
             'unresolved' if v['uncertain'] else 'provisional AI assessment',r['created']))
+        # Same transaction as the row above; a repeated attempt id adds nothing.
+        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent and not lp.get('homework'),helps=helps,homework=lp.get('homework'),grader_model=getattr(self.ai,'model',None))
         if rechecking:
+            math_evidence.void(c,'goal_observation',r['id'],'rechecked; the first assessment no longer counts')
             c.execute('UPDATE goal_observations SET outcome=?,independent=0,assessment_uncertainty=? WHERE attempt_id=?',(outcome,'rechecked; provisional',r['id']))
             c.execute('UPDATE goal_hypotheses SET status=? WHERE attempt_id=?',('withdrawn after a valid reassessment' if correct else 'unresolved after reassessment' if v['uncertain'] else 'tentative after reassessment; focused check required',r['id']))
             return
@@ -572,6 +584,12 @@ For probe: give a focused question distinguishing the candidate causes, without 
             s['feedback']='Assessment uncertain. '+(v.get('reason') or 'The first unsupported step needs a separate review.')
             if self.exhausted(lp):return self.defer(c,a,s,'The assessment is unresolved and the finite work budget is exhausted. Preserve the work for a separate review.')
             lp['active_since']=now;a['status']='active';return
+        dims=v.get('dimensions')
+        # Reasoning shown with only a written step missing is not a misconception to probe.
+        written=[] if correct else math_evidence.written_only(dims)
+        if phase=='probe':
+            # A focused check settles the open hypothesis before this attempt can add another.
+            math_evidence.resolve_probe(c,gid,(lp.get('last_error') or {}).get('dimensions') or [],dims,correct)
         if correct and independent:
             body['independent_successes']=body.get('independent_successes',0)+1
             if phase=='related':lp['near']=True
@@ -580,9 +598,10 @@ For probe: give a focused question distinguishing the candidate causes, without 
             body['related_demonstrated']=lp['near'];body['method_selection_demonstrated']=lp['uncued'] or lp['diagnostic_full']
         elif not correct:
             quote=v.get('broken_quote') or ''
-            alternatives=['A definition may be unavailable.','The intended approach may be sound but a justification is missing.','The strategy or logical direction may differ from the assigned target.']
-            c.execute('INSERT INTO goal_hypotheses VALUES (?,?,?,?,?,?,?,?)',(uid(),gid,r['id'],v.get('reason') or 'The reason for this incomplete response is not yet established.',dumps(alternatives),quote,'tentative; focused check required',now))
-            lp['last_error']={'tag':v.get('error_tag'),'quote':quote,'reason':v.get('reason'),'question':v.get('question')}
+            # Alternatives name the dimensions the grader marked; without them the three general ones stand.
+            alternatives=math_evidence.alternatives(dims,registry.profile(c,a['course_id'])['dimension_guide'])
+            c.execute('INSERT INTO goal_hypotheses VALUES (?,?,?,?,?,?,?,?)',(uid(),gid,r['id'],math_evidence.WRITTEN_ONLY if written else v.get('reason') or 'The reason for this incomplete response is not yet established.',dumps(alternatives),quote,'tentative; focused check required',now))
+            lp['last_error']={'tag':v.get('error_tag'),'quote':quote,'reason':v.get('reason'),'question':v.get('question'),'dimensions':math_evidence.gap_dimensions(dims)}
         if lp.get('homework'):
             independent=False;lp['near']=False;lp['uncued']=False;lp['diagnostic_full']=False
             if correct and phase not in ('probe','repair'):
@@ -605,7 +624,9 @@ For probe: give a focused question distinguishing the candidate causes, without 
             return self.finish(c,a,s,'advance','Current independent performance is available; delayed retention still needs an eligible cold check.')
         if phase=='review' and not correct:
             model['retention']='gap_observed';body['conclusion']='A delayed check exposed a specific gap. Earlier successes and other goals are preserved.'
-        if phase=='repair' and not correct:
+            # The next review comes sooner; the growth earned by earlier delayed successes is halved, not erased.
+            c.execute('UPDATE goal_model SET interval_days=? WHERE goal_id=?',(max(1,(model['interval_days'] or 1)//2),gid))
+        if phase=='repair' and not correct and not written:
             lp['approaches_failed'].append(q.get('approach','definition_example'))
         if correct:
             s['feedback']='Valid and complete (provisional assessment).' if q['kind']=='proof' else 'Yes.'
@@ -613,8 +634,6 @@ For probe: give a focused question distinguishing the candidate causes, without 
                 lp['phase']='uncued' if lp['near'] else 'related';lp['independent']=True
                 lp['purpose']='Check whether the repaired idea can be used in fresh work without help.'
             elif phase in ('probe','repair'):
-                if phase=='probe':
-                    c.execute("UPDATE goal_hypotheses SET status='follow-up succeeded; cause still uncertain' WHERE goal_id=? AND status LIKE 'tentative%'",(gid,))
                 if lp['return_to']:
                     saved=lp.pop('return_to');lp['return_to']=None
                     s['pack_id']=saved['pack_id'];s['question_index']=saved['index'];s['current_help']=True;s['hints']=0;s['shown_solution']='';s['solution_shown']=False
@@ -629,6 +648,18 @@ For probe: give a focused question distinguishing the candidate causes, without 
                 lp['purpose']='Sample the target coverage not yet independently demonstrated.'
             body['conclusion']='Independent '+phase+' work succeeded; the frozen exit evidence is still incomplete.' if independent else 'Correct work was recorded; unfamiliarity needs a fresh check.' if v.get('history_unverified') else 'A supported step or assisted completion is demonstrated; independent exit evidence is still incomplete.'
             self.save_model(c,gid,model,body,'developing')
+        elif written:
+            from .study import missing_part
+            reason,ask=missing_part(q['prompt'])
+            s['feedback']=(('Preserved: “'+v['useful_quote']+'”. ') if v.get('useful_quote') else '')+reason+' '+ask
+            lp['focus']='Write the missing required step; the reasoning itself is shown.'
+            body['conclusion']=math_evidence.WRITTEN_ONLY
+            self.save_model(c,gid,model,body,'developing')
+            if self.exhausted(lp):
+                return self.defer(c,a,s,'The frozen work budget is exhausted. The obstacle and exact stopping point are saved.')
+            # Same question, no focused diagnostic: only the missing part is requested.
+            lp['active_since']=now;a['status']='active';s['replace_question']=False;s['current_help']=True
+            return
         else:
             useful=('Preserved: “'+v['useful_quote']+'”. ') if v.get('useful_quote') else ''
             broken=('Check: “'+v['broken_quote']+'”. ') if v.get('broken_quote') else ''
@@ -659,6 +690,7 @@ For probe: give a focused question distinguishing the candidate causes, without 
         lp=s['loop'];gid=lp['goal_id']
         c.execute("UPDATE goal_observations SET outcome='uncertain',independent=0,assessment_uncertainty='disputed; review pending' WHERE attempt_id=?",(attempt_id,))
         c.execute("UPDATE goal_hypotheses SET status='assessment disputed; hypothesis suspended' WHERE attempt_id=?",(attempt_id,))
+        math_evidence.void(c,'goal_observation',attempt_id,'assessment disputed')
         row=c.execute('SELECT body FROM goal_model WHERE goal_id=?',(gid,)).fetchone()
         body=json.loads(row['body']) if row else {}
         disputed=body.get('disputed_attempts',[])

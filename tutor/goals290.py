@@ -89,6 +89,12 @@ GOALS=[
 ('characteristic_identities',28,'Prove characteristic-function formulas for unions and intersections','proof_sets',[226,227,228],['28.6(a)','28.6(b)','28.6(c)'],['piecewise_well_defined'],['disjoint union sum','intersection product','general union correction'])
 ]
 
+# The finite exit rule and work budget every goal starts with, reviewed or extracted from a course map.
+EXIT_CONDITION='A complete uncued diagnostic demonstrating this target, OR fresh independent related and changed-method-selection problems. Then advance and schedule retention review.'
+
+def default_budget(requirements):
+    return {'responses':14,'minutes':max(20,len(requirements)*8),'failed_approaches':2}
+
 def initialize(store):
     with store.connect() as c:
         c.executescript('''
@@ -107,8 +113,8 @@ def initialize(store):
                     'exercises':refs,'prerequisites':['m290.'+p for p in pre],'variations':variations,
                     'version':6,'requirements':REQUIREMENTS[slug],
                     'difficulty':'Doud–Nielsen section exercises at their stated level; preserve instructions about proofs, examples and diagrams.',
-                    'exit_condition':'A complete uncued diagnostic demonstrating this target, OR fresh independent related and changed-method-selection problems. Then advance and schedule retention review.',
-                    'budget':{'responses':14,'minutes':max(20,len(REQUIREMENTS[slug])*8),'failed_approaches':2}}
+                    'exit_condition':EXIT_CONDITION,
+                    'budget':default_budget(REQUIREMENTS[slug])}
                 c.execute('INSERT OR IGNORE INTO performance_goals VALUES (?,?,?,?,?)',(body['id'],'math290',section,pos,dumps(body)))
                 existing=json.loads(c.execute('SELECT body FROM performance_goals WHERE id=?',(body['id'],)).fetchone()[0])
                 if existing.get('version',0)<6:
@@ -120,6 +126,13 @@ def initialize(store):
             if not c.execute("SELECT 1 FROM meta WHERE key='scope_24_28_v1'").fetchone():
                 c.execute("UPDATE courses SET scope=?,goal='Solve unfamiliar section 24–28 exercise types independently, then demonstrate retention after a delay.',plan_version=plan_version+1 WHERE id='math290'",(SCOPE,))
                 c.execute("INSERT INTO meta VALUES ('scope_24_28_v1',?)",(dumps({'source':'teaching_loop.md','date':time.time()}),))
+    # The shared ledger and knowledge graph live beside the goal tables. install() opens its
+    # own transaction, so it runs after the block above. Older evidence is mirrored once.
+    from . import course_math290,kgraph,math_evidence,registry
+    from .coredb import meta_get
+    math_evidence.ensure_schema(store);registry.ensure_schema(store);kgraph.ensure_schema(store)
+    if store.one("SELECT id FROM courses WHERE id='math290'"):registry.install(store,course_math290.SPEC)
+    if meta_get(store,math_evidence.BACKFILL_MARK) is None:math_evidence.backfill(store)
 
 def goals(store,course_id):
     return [json.loads(r['body']) for r in store.rows('SELECT body FROM performance_goals WHERE course_id=? ORDER BY position',(course_id,))]

@@ -10,6 +10,7 @@ import math
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
+from . import math_evidence
 from .ai import AIUnavailable, literal_vision
 from .curriculum import init_curriculum, topic_record
 from .db import digest, dumps, uid
@@ -35,6 +36,16 @@ Never embed page or section citations in prose; return citation IDs from supplie
 
 def contract_for(course_id):
     return CONTRACT if course_id=='math290' else GENERAL_CONTRACT
+
+def missing_part(prompt):
+    """Neutral wording for a sound response that omits a requested part: (reason, question).
+
+    Repeats only a request already visible in the question; never its answer or a private rubric.
+    """
+    reason='Part of the requested work appears to be missing.'
+    requested=re.search(r'\b(?:write|state|give|describe|identify|define)\b[^.?!]{1,160}?(?=,\s*then\b)',prompt,re.I|re.S)
+    if requested:reason+=' The question also asks: “'+' '.join(requested.group(0).split())+'.”'
+    return reason,'What would you write for that part?'
 
 
 def clean(text,limit=5000):
@@ -576,6 +587,7 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 if attempt:c.execute("UPDATE study_attempts SET status='disputed' WHERE id=?",(attempt["id"],))
                 s["feedback"]="Assessment disputed. Original work is preserved; the result will not advance mastery."
                 c.execute("UPDATE comprehension_evidence SET outcome='uncertain' WHERE attempt_id=?",(attempt["id"],)) if attempt else None
+                math_evidence.void(c,'comprehension',attempt['id'],'assessment disputed')
                 c.execute("UPDATE concept_state SET color='yellow',reason='An assessment is disputed; retained evidence needs rechecking.' WHERE topic_id=? AND color='green'",(attempt['topic_id'],))
                 if s.get('loop'):
                     self.goal_loop.invalidate(c,s,attempt['id'])
@@ -674,7 +686,7 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
             response=(r["original"]+"\nConfirmed handwriting:\n"+r["reading"]) if r["reading"] and r["original"] else r["reading"] or r["original"]
             parts=[value for value in (r['original'],r['reading']) if value and value.strip()]
             nonresponse=a['mode']=='EXAM' and bool(parts) and all(literal_help_request(value) for value in parts)
-            feedback_check={}
+            feedback_check={};reviewed=False
             if nonresponse:
                 verdict={"correct":False,"complete":False,"uncertain":False,"substantive":False,"error_tag":"none","useful_quote":"","broken_quote":"","reason":"No substantive response was submitted.","question":"","conceptual":False,"generation":False,"application":False}
             elif q["kind"]=="choice":
@@ -683,11 +695,13 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
             else:
                 grading_pages=self.goal_loop.pages(a) if s.get('loop') else self.goal_loop.pages({**a,'state':{'loop':{'contract':q['performance_contract']}}}) if q.get('performance_contract') else self.sources.context(a['course_id'],topic_record(self.store,r['topic_id']))
                 raw_verdict=self.ai.complete("comprehension_grade",contract_for(a['course_id'])+
-                    "Evaluate the submitted work, not an intended repair. Accept correct alternatives. Prioritize foundational logic/concept errors over spelling, names, presentation or harmless algebra. A valid complete response is correct even with presentation issues. No rewritten solution. Return JSON {correct:bool,complete:bool,uncertain:bool,substantive:bool,error_tag:one of [none,concept,strategy,logic,domain,quantifiers,direction,missing_witness,missing_justification,presentation,uncertain],useful_quote:string,broken_quote:string,reason:string,question:string,conceptual:bool,generation:bool,application:bool}. Quotes must be literal substrings of the response. useful_quote must be a sound part or useful partial idea, never an invalid assumption or merely an attempted answer. Reason describes only the first foundational failure. question is ONE narrow next question, no full solution. conceptual/generation/application report evidence actually produced, not vocabulary matching. If uncertain, state precise uncertainty and do not pass.",
+                    "Evaluate the submitted work, not an intended repair. Accept correct alternatives. Prioritize foundational logic/concept errors over spelling, names, presentation or harmless algebra. A valid complete response is correct even with presentation issues. No rewritten solution. Return JSON {correct:bool,complete:bool,uncertain:bool,substantive:bool,error_tag:one of [none,concept,strategy,logic,domain,quantifiers,direction,missing_witness,missing_justification,presentation,uncertain],useful_quote:string,broken_quote:string,reason:string,question:string,conceptual:bool,generation:bool,application:bool}. Quotes must be literal substrings of the response. useful_quote must be a sound part or useful partial idea, never an invalid assumption or merely an attempted answer. Reason describes only the first foundational failure. question is ONE narrow next question, no full solution. conceptual/generation/application report evidence actually produced, not vocabulary matching. If uncertain, state precise uncertainty and do not pass."+math_evidence.dimension_prompt(self.store,a['course_id']),
                     {"question":q["prompt"],"expected":q["answer"],"rubric":q["rubric"],"response":response,"mode":a["mode"],"larger_obstacle":s["primary_obstacle"],"accessed_book_pages":grading_pages},max_tokens=2200)
                 verdict={k:raw_verdict.get(k) for k in ("correct","complete","uncertain","substantive","error_tag","useful_quote","broken_quote","reason","question","conceptual","generation","application")}
                 if any(type(verdict.get(k)) is not bool for k in ("correct","complete","uncertain","substantive","conceptual","generation","application")):
                     raise AIUnavailable("Invalid assessment schema")
+                # Unverifiable dimension verdicts read as unknown; they never fail the grade.
+                verdict['dimensions']=math_evidence.validate_dimensions(raw_verdict.get('dimensions'),response)
                 if not (verdict["correct"] and verdict["complete"]) or verdict["uncertain"]:
                     feedback_check=self.ai.complete("comprehension_feedback_check",contract_for(a['course_id'])+
                         "Review only the proposed feedback. Verify its mathematical claims, equivalences, domains, and claimed necessity; do not rubber-stamp the grader. It must preserve useful work, focus on the first foundational error, ask one narrow question, and never supply a full solution. For non_revealing, reject feedback that supplies the decisive missing inference or method at the first feedback step, even if it is not a full solution. Naming the unsupported step without repairing it is fine. A presentation-only issue cannot be treated as a conceptual failure. Separately judge whether useful_quote is actually a sound or useful part; an invalid assumption is not useful work to preserve. Classify first_issue_kind as missing_requested_part only when the student's stated reasoning is valid but the question explicitly asks for a separate part the response omits; use invalid_inference for a substantive invalid step, or uncertain if unclear. JSON {safe:bool,focuses_foundation:bool,mathematically_valid:bool,preserved_quote_valid:bool,non_revealing:bool,first_issue_kind:string}. Do not reveal private answer text.",
@@ -700,6 +714,7 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                         verdict['question']='What follows from your assumptions at this step?'
             if self.independent(a) and verdict["correct"] and verdict["complete"] and not verdict["uncertain"]:
                 review_scope="mathematical validity and completeness, accepting alternative and sensible terse course-level arguments" if a['course_id']=='math290' or q['kind']=='proof' else "correctness and completeness appropriate to the subject, accepting valid alternatives; do not claim to have executed code or experiments"
+                reviewed=True
                 check=self.ai.complete("comprehension_independent_review",contract_for(a['course_id'])+"Independently check "+review_scope+". No solution. JSON {valid:bool,complete:bool,uncertain:bool,reason:string}. If rejecting or uncertain, name the precise unresolved step; do not replace the learner's work.",{"problem":q["prompt"],"response":response,"rubric":q["rubric"],"accessed_book_pages":grading_pages if q['kind']!='choice' else []},max_tokens=650)
                 if check.get("valid") is not True or check.get("complete") is not True or check.get("uncertain") is not False:
                     proposed=check.get('reason') or 'The assessments disagree about validity or completeness.'
@@ -707,6 +722,8 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                     verdict['uncertain']=True;verdict['reason']=clean(proposed if all(review.get(k) is True for k in ('safe','focuses_foundation','mathematically_valid','non_revealing')) else 'The two assessments disagree. This response needs a separate review before it can advance the goal.',1600)
             for key in ("useful_quote","broken_quote"):
                 if not isinstance(verdict.get(key),str) or verdict[key] not in response:verdict[key]=""
+            # Who decided this verdict is application state, recorded with the evidence.
+            verdict['grader']='deterministic' if nonresponse or q["kind"]=="choice" else 'ai_double' if reviewed else 'ai_single'
             correct=verdict["correct"] and verdict["complete"] and not verdict["uncertain"]
             if correct:verdict["reason"]="";verdict["question"]=""
             else:
@@ -728,21 +745,15 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                         'domain':('The allowed inputs or outputs need checking.','Which domain applies at this step?'),
                         'quantifiers':('The quantifiers or their domains need checking.','What is the order and domain of the choices here?'),
                         'missing_witness':('The existence claim needs a justified witness.','What must a valid witness satisfy?'),
+                        'missing_justification':('A step is stated without its justification.','What justifies this step?'),
                         'none':('Some requested work appears unfinished.','Which part still needs to be established?'),
                         'presentation':('Part of the requested work appears to be missing.','Which requested part is still unfinished?'),
                     }
                     verdict['reason'],verdict['question']=messages.get(verdict.get('error_tag'),('This step needs further justification.','What follows from the assumptions at this step?'))
                     if not verdict['complete'] and feedback_check.get('first_issue_kind')=='missing_requested_part':
-                        # Repeat only a request already visible in the original
-                        # question; never reveal its answer or a private rubric.
-                        requested=re.search(r'\b(?:write|state|give|describe|identify|define)\b[^.?!]{1,160}?(?=,\s*then\b)',q['prompt'],re.I|re.S)
                         verdict['broken_quote']=''
                         verdict['error_tag']='missing_justification'
-                        verdict['reason']='Part of the requested work appears to be missing.'
-                        if requested:
-                            excerpt=' '.join(requested.group(0).split())
-                            verdict['reason']+=' The question also asks: “'+excerpt+'.”'
-                        verdict['question']='What would you write for that part?'
+                        verdict['reason'],verdict['question']=missing_part(q['prompt'])
             with self.store.transaction() as c:
                 live=self.session(a["id"],c=c);st=live["state"]
                 outcome="uncertain" if verdict["uncertain"] else "correct" if correct else "needs_work"
@@ -762,12 +773,15 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 # The model's family label can name an entire topic; the
                 # history gate checks the actual mathematical task instead.
                 c.execute("INSERT OR IGNORE INTO comprehension_evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",(r["id"],r["topic_id"],r["kind"],outcome,int(verdict["complete"]),int(independent),int(st.get("unfamiliar",False) and not history_unverified),q["family"],r["actual_delay"],1,time.time()))
+                if not rechecking:
+                    math_evidence.record_comprehension(c,course_id=a['course_id'],topic_id=r['topic_id'],attempt=r,verdict=verdict,independent=independent,family=q['family'],grader_model=getattr(self.ai,'model',None))
                 st["serious_attempts"]+=int(verdict["substantive"]);st["first_graded"]=True
                 if st.get('loop') and not rechecking:
                     self.goal_loop.observe(c,live,st,q,verdict,correct,independent,r)
                     if history_unverified and correct:st['feedback']='Valid and complete. Earlier exposure changed; a fresh check is needed before counting this as independent.'
                 elif rechecking:
                     c.execute("UPDATE comprehension_evidence SET outcome=?,complete=?,independent=0 WHERE attempt_id=?",(outcome,int(verdict['complete']),r['id']))
+                    math_evidence.void(c,'comprehension',r['id'],'rechecked; the first assessment no longer counts')
                     live["status"]=st.pop("recheck_return","active");st.pop("rechecking",None)
                     st["feedback"]="Reassessment: "+("valid and complete (provisional)." if correct else clean(verdict.get("reason") or "The precise assessment remains uncertain.",1800))
                 elif verdict['uncertain']:
