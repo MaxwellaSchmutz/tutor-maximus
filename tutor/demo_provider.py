@@ -164,8 +164,36 @@ def detour_assessment(context):
     return {"correct": good, "complete": good, "uncertain": uncertain, "reason": ""}
 
 
+def diagnostic_problem(skill, context):
+    """A statement-only question for one skill of a starting-point check; the letters keep each one distinct."""
+    return (f"Starting-point check {tag(context)}: give one example that shows {(skill or {}).get('label') or 'this skill'}, "
+            "and say what makes it an example.")
+
+
+def diagnostic_reply(context, check):
+    """Grade the answer to the current check by the fixture convention and pose the next skill's question, if any."""
+    good, uncertain, dims = graded(context.get("learner_message"))
+    current, problem = check.get("current_skill") or {}, ""
+    if check.get("next_skill"):
+        problem = diagnostic_problem(check["next_skill"], context)
+    return {"reply": problem or "That completes the starting-point check.", "intent": "answer", "step_action": "stay",
+            "current_problem": "", "last_justified": "", "next_obstacle": "",
+            "problem_status": "complete" if good and not uncertain else "open", "assistance": "none",
+            "correctness": "uncertain" if uncertain else "correct" if good else "incorrect", "skill": current.get("label", ""),
+            "citation_ids": [], "generated_problem": problem, "practice_type": "independent" if problem else "guided",
+            "skill_goal_id": current.get("goal_id", ""), "skill_requirement_index": 0,
+            "detour_action": "none", "detour_topic": "", "plan_updates": [],
+            "error_tag": "none" if good else "logic", "broken_quote": "" if good else "bad",
+            "suspected_cause": "" if good else "A step may be unsupported.", "dimensions": dims}
+
+
 def conversation_plan(context):
     goal = quote(context.get("daily_goal"), 120)
+    check = context.get("diagnostic") or {}
+    if check.get("next_skill"):     # a starting-point check: the application owns the steps, this words the first question
+        problem = diagnostic_problem(check["next_skill"], context)
+        return {"steps": [{"title": "Starting-point check", "note": "Unassessed"}], "opening": problem, "current_problem": "",
+                "next_obstacle": "", "generated_problem": problem, "citation_ids": []}
     return {"steps": [{"title": "Work on: " + goal if goal else "Recognize the definition", "note": "Unassessed"},
                       {"title": "Check it without help", "note": "Unassessed"}],
             "opening": "What is the next step?", "current_problem": "", "next_obstacle": "Choose the next step.",
@@ -173,7 +201,13 @@ def conversation_plan(context):
 
 
 def conversation_reply(context):
-    """A neutral turn: it assesses nothing, keeps the saved problem and asks one question."""
+    """A neutral turn: it assesses nothing, keeps the saved problem and asks one question.
+
+    While a starting-point check is waiting for an answer, the message is graded as that answer instead.
+    """
+    check = context.get("diagnostic") or {}
+    if check.get("awaiting_answer"):
+        return diagnostic_reply(context, check)
     return {"reply": "Noted. What is your next step?", "intent": "question", "step_action": "stay", "current_problem": "",
             "last_justified": "", "next_obstacle": "Continue the saved task.", "problem_status": "open",
             "assistance": "none", "correctness": "not_assessed", "skill": "", "citation_ids": [],
@@ -219,10 +253,19 @@ def historical_import(context):
 
 
 def course_preparation(context):
-    """A schema-valid synthetic pack: 2 skills, 5 recognition, 2 problem and 3 definition items."""
+    """A schema-valid synthetic pack: 5 recognition, 2 problem and 3 definition items.
+
+    When the caller supplies required_skills (the course map's skills), those are the skill
+    map, unchanged, and the items are spread over them. Otherwise the pack names two skills.
+    """
     title = quote((context.get("course") or {}).get("title"), 60) or "the course"
+    required = [s for s in context.get("required_skills") or [] if isinstance(s, dict) and s.get("slug")]
     skills = [{"slug": "core", "label": f"Core ideas of {title}", "description": "State and recognise the central definitions.", "prerequisites": []},
               {"slug": "application", "label": f"Applying {title}", "description": "Use the definitions on a new case.", "prerequisites": ["core"]}]
+    if required:
+        skills = [{"slug": s["slug"], "label": s.get("label", s["slug"]), "description": s.get("description", ""),
+                   "prerequisites": list(s.get("prerequisites") or [])} for s in required]
+    slugs = [s["slug"] for s in skills]
     def item(kind, n, slug):
         body = {"skill_slug": slug, "kind": kind, "prompt": f"[{title}] Synthetic {kind} question {n}: which statement is the definition?",
                 "choices": [], "answer": "The defining condition.", "solution": SOLUTION_CANARY,
@@ -236,6 +279,9 @@ def course_preparation(context):
         return body
     items = [item("recognition", n, "core" if n < 3 else "application") for n in range(5)]
     items += [item("problem_frq", n, "application") for n in range(2)] + [item("definition_frq", n, "core") for n in range(3)]
+    if required:
+        for n, body in enumerate(items):
+            body["skill_slug"] = slugs[n % len(slugs)]
     return {"skills": skills, "items": items}
 
 
@@ -259,8 +305,11 @@ def source_digest_pro(context):
 def kg_consolidate(context):
     """One concept node per distinct topic and one definition node per definition in the supplied units.
 
-    Reuses an existing id when a label matches; proposes no prerequisite. Scenarios that need
-    contradictions, prerequisites or unsupported claims script this purpose.
+    A unit that names its source's role, as every unit the graph builder sends does, also
+    yields one skill node, "Work with <its first topic>", so a course built on the defaults has
+    something to assess. Reuses an existing id when a label matches; proposes no
+    prerequisite. Scenarios that need contradictions, prerequisites or unsupported claims
+    script this purpose.
     """
     existing = {str(n.get("label", "")).casefold(): n.get("id") for n in context.get("existing", []) if isinstance(n, dict)}
     nodes = {}
@@ -268,12 +317,15 @@ def kg_consolidate(context):
         if not isinstance(unit, dict):
             continue
         page = unit.get("page_id")
-        for kind, key in (("concept", "topics"), ("definition", "definitions")):
-            for label in unit.get(key, []):
+        topics = [t for t in unit.get("topics", []) if isinstance(t, str) and t.strip()]
+        doing = ["Work with " + topics[0].strip()] if topics and unit.get("role") else []
+        for kind, labels in (("concept", unit.get("topics", [])), ("definition", unit.get("definitions", [])), ("skill", doing)):
+            for label in labels:
                 if not isinstance(label, str) or not label.strip():
                     continue
                 node = nodes.setdefault((kind, label.casefold()), {"label": label.strip()[:200], "kind": kind,
-                    "dimension": "conceptual", "summary": str(unit.get("summary", ""))[:300], "sources": [], "requires": []})
+                    "dimension": "procedural" if kind == "skill" else "conceptual",
+                    "summary": str(unit.get("summary", ""))[:300], "sources": [], "requires": []})
                 if existing.get(label.casefold()):
                     node["id"] = existing[label.casefold()]
                 if page and page not in node["sources"]:

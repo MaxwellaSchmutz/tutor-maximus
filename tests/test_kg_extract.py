@@ -596,7 +596,9 @@ def test_a_pack_that_ignores_the_graph_skills_is_rejected(env):
     store = env[0]
     add_source(store, "book", "book", [{"text": "Compute the mean of a sample.", "topics": ["skill|Mean"]}])
     builder(env)[0].build(COURSE)
-    job = prepared(store, DemoProvider())  # the default pack names its own two skills
+    # A pack that names its own two skills, as a model that ignored required_skills would.
+    ignoring = lambda context: demo_provider.course_preparation({k: v for k, v in context.items() if k != "required_skills"})
+    job = prepared(store, DemoProvider({"course_preparation": ignoring}))
     assert job["status"] == "failed" and json.loads(job["result"])["stage"] == "structure_validation"
     assert store.rows("SELECT id FROM skills WHERE course_id=?", (COURSE,)) == [] and goals290.goals(store, COURSE) == []
 
