@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 from contextlib import closing
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("ASIA_TUTOR_DB", ROOT / "data" / "asia_tutor.sqlite3"))
 DB.parent.mkdir(parents=True, exist_ok=True)
 RUBRIC_VERSION = "asia-2"       # rows written before the ledger existed are backfilled as asia-1
-MODES = ("guided", "hints", "independent", "homework", "exam")
+Mode = Literal["guided", "hints", "independent", "homework", "exam"]
+MODES = get_args(Mode)
 PRIMARY = (2, 3, 4, 5)          # the FACTORS index each entrance task is mainly about
 INTERRUPTS = ("independent_check", "notation_drill")    # the only selections allowed between entrance tasks
 TITLES = {"notation_drill": "Syntax drill", "independent_check": "Independent check", "delayed_review": "Delayed check",
@@ -51,20 +52,20 @@ class Answer(BaseModel):
     plan: str = Field(max_length=6000)
     code: str = Field(max_length=10000)
     assisted: bool = False
-    mode: Literal["guided", "hints", "independent", "homework", "exam"] = "guided"
+    mode: Mode = "guided"
 
 class Draft(BaseModel):
     turn: int = Field(ge=0)
     plan: str = Field(default="", max_length=6000)
     code: str = Field(default="", max_length=10000)
     assisted: bool = False
-    mode: Literal["guided", "hints", "independent", "homework", "exam"] = "guided"
+    mode: Mode = "guided"
 
 class Hint(BaseModel):
     turn: int = Field(ge=0)
     plan: str = Field(default="", max_length=6000)
     code: str = Field(default="", max_length=10000)
-    mode: Literal["guided", "hints", "independent", "homework", "exam"] = "guided"
+    mode: Mode = "guided"
 
 def connect():
     c=sqlite3.connect(DB,timeout=10)
@@ -391,7 +392,8 @@ def graph():
 
 @app.post("/draft")
 def draft(d:Draft):
-    if d.turn!=snapshot()["turn"]: raise HTTPException(409,"This exercise has already been submitted. Reload to resume.")
+    with core().connect() as c: turn=c.execute("SELECT COUNT(*) FROM turns").fetchone()[0]     # sent on every typing pause: no replay
+    if d.turn!=turn: raise HTTPException(409,"This exercise has already been submitted. Reload to resume.")
     save_draft(d.turn,plan=d.plan,code=d.code,assisted=d.assisted,mode=d.mode)
     return dict(turn=d.turn,saved=True)
 

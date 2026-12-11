@@ -109,7 +109,7 @@ def weight(obs, counted_families):
     if condition != "independent_unfamiliar":
         return 0.0, "%s: not independent evidence" % condition
     family = _g(obs, "family")
-    if family in counted_families or (_g(obs, "dimension"), family) in counted_families:
+    if family in counted_families:
         return 0.0, "repeat of a task family already counted"
     return 1.0, "independent, new task family"
 

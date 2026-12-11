@@ -1278,11 +1278,6 @@ class Conversation:
         if not isinstance(requirements,list) or index>=len(requirements) or not isinstance(requirements[index],str):return None
         return {'goal_id':gid,'requirement_index':index,'requirement':requirements[index]}
 
-    def _note_failure(self,sid,event_id,kind,exc):
-        """An auxiliary check failed: the reply still goes out, the evidence stays unassigned, and the cause is kept."""
-        self.store.put_key(uid('conversation_failure_'),{'session_id':sid,'event_id':event_id,
-            'kind':kind,'error_type':type(exc).__name__,'message':str(exc)[:1000]})
-
     def _record_error(self,sid,event_id,kind,exc):
         self.store.put_key(uid('conversation_failure_'),{'session_id':sid,'event_id':event_id,
             'kind':kind,'error_type':type(exc).__name__,'message':str(exc)[:1000]})
@@ -1658,7 +1653,7 @@ class Conversation:
                     {'question':state['current_problem'],'response':learner_text,'reported_gap':detour.get('reported_gap','')},max_tokens=500)
             except AUXILIARY_ERRORS as exc:
                 # This check is optional: the cause is recorded and the lesson continues without an assessment.
-                self._note_failure(sid,event_id,'detour_assessment',exc);assessment={}
+                self._record_error(sid,event_id,'detour_assessment',exc);assessment={}
             if assessment.get('correct') is True and assessment.get('complete') is True and assessment.get('uncertain') is False:
                 def record_understanding(st,c):
                     ep=c.execute('SELECT first_answer,revisions,outcome,answered FROM chat_episodes WHERE id=?',(st.get('episode_id'),)).fetchone()
@@ -1948,7 +1943,7 @@ class Conversation:
                             if all(compared.get(k) is True for k in ('same_specific_skill','both_require_skill','different_tasks')) and compared.get('uncertain') is False:
                                 retention_review={'earlier':prior['id'],**specific}
                         except AUXILIARY_ERRORS as exc:
-                            self._note_failure(sid,event_id,'retention_review',exc)
+                            self._record_error(sid,event_id,'retention_review',exc)
                             retention_review=None  # Answer stays valid; retention stays unassessed.
             if not specific and intent=='answer' and correctness in ('correct','partial','incorrect') and episode_before:
                 proposed_requirement=self._specific_requirement(row['course_id'],proposed)
@@ -1957,7 +1952,7 @@ class Conversation:
                         mapped=self.flash.complete('conversation_skill_mapping','''Check whether the exact problem actually requires the specific course requirement. A shared broad topic is not enough. Return JSON {assesses_requirement:bool,uncertain:bool}. Do not solve the problem.''',
                             {'problem':episode_before['problem'],'requirement':proposed_requirement['requirement']},max_tokens=300)
                         if mapped.get('assesses_requirement') is True and mapped.get('uncertain') is False:specific=proposed_requirement
-                    except AUXILIARY_ERRORS as exc:self._note_failure(sid,event_id,'skill_mapping',exc)  # Evidence remains visible as unassigned, never guessed.
+                    except AUXILIARY_ERRORS as exc:self._record_error(sid,event_id,'skill_mapping',exc)  # Evidence remains visible as unassigned, never guessed.
             challenge_check=None
             if (intent=='answer' and correctness=='correct' and proposed.get('problem_status')=='complete'
                     and specific and episode_before and episode_before['novelty_verified']
@@ -1971,7 +1966,7 @@ class Conversation:
                          'course_goals':ctx['goals'],'accessed_pages':ctx['accessed_pages']},max_tokens=500)
                     if all(checked.get(k) is True for k in ('valid','course_fit','harder_than_standard')) and checked.get('uncertain') is False:
                         challenge_check={'verified':True,'reason':str(checked.get('reason',''))[:1200]}
-                except AUXILIARY_ERRORS as exc:self._note_failure(sid,event_id,'challenge_level',exc)  # Correctness remains; a crown stays unverified.
+                except AUXILIARY_ERRORS as exc:self._record_error(sid,event_id,'challenge_level',exc)  # Correctness remains; a crown stays unverified.
             with self.store.transaction() as c:
                 live=self.row(sid,c=c);st=live['state'];plan=live['plan']
                 if (st.get('pending') or {}).get('event_id')!=event_id:return
@@ -2040,7 +2035,7 @@ class Conversation:
                                 (ep['id'],specific['goal_id'],specific['requirement_index'],specific['requirement'],1))
                             # Ledger row for the first answer only, in this transaction; a revision never adds one.
                             math_evidence.record_chat_episode(c,course_id=row['course_id'],episode={**ep,'assistance':help_list},specific=specific,
-                                dimensions=dimensions if first else None,mode=mode,grader_model=getattr(self.pro,'model',None),unaided=None,
+                                dimensions=dimensions if first else None,mode=mode,grader_model=getattr(self.pro,'model',None),
                                 challenge_verified=bool(c.execute('SELECT 1 FROM chat_challenge_checks WHERE episode_id=? AND verified=1',(ep['id'],)).fetchone()))
                     if assistance!='none':help_list.append({'kind':assistance,'created':now,'after_response':intent=='answer'})
                     if episode['independent'] and not ep['independent'] or copied and not (intent=='answer' and first):

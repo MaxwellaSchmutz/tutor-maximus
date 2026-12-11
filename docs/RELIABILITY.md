@@ -4,7 +4,7 @@ This page separates two things that are easy to run together: checks that the so
 
 ## What has been validated
 
-- **Deterministic tests with a fake model.** The tracked tests in `tests/` run both applications against `tutor.demo_provider.DemoProvider`, a scripted stand-in for the model. They show what the application does with a given grade. They say nothing about whether a real grade would be right. At this revision (2026-12-10) the full offline suite on the owner's checkout gave 807 passed, 13 skipped and 0 failed; the 467 tracked tests all passed with none skipped.
+- **Deterministic tests with a fake model.** The tracked tests in `tests/` run both applications against `tutor.demo_provider.DemoProvider`, a scripted stand-in for the model. They show what the application does with a given grade. They say nothing about whether a real grade would be right. At this revision (2026-12-11) the full offline suite on the owner's checkout gave 805 passed, 13 skipped and 0 failed; the 465 tracked tests all passed with none skipped.
 - **Simulated time.** Every delay in a test or in the demo is produced by moving a patched clock. No rule about retention or review intervals has been observed over a real day.
 - **A scripted walkthrough.** `scripts/demo.py --scenario all` drives both applications through their HTTP routes in five scenarios and asserts each end state: 93 scenario assertions and 4 isolation checks. The learner in it is the script.
 - **One live provider check.** `tests/live_vision_model.py` (tracked; run by hand with the real key, never collected by pytest) made one call with a synthetic image and `deepseek-v4-pro` accepted it. That is the only live-model result relied on here.

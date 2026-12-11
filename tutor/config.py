@@ -20,7 +20,7 @@ EXAMPLE = Path(os.environ.get("TUTOR_EXAMPLE_DIR") or ROOT / "example").resolve(
 # A blank value in an env file means "use the default", never an empty model name.
 MODEL = os.environ.get("DEEPSEEK_MODEL") or "deepseek-v4-pro"
 COORDINATOR_MODEL = os.environ.get("DEEPSEEK_COORDINATOR_MODEL") or MODEL
-FLASH_MODEL = os.environ.get("DEEPSEEK_FLASH_MODEL") or MODEL      # auxiliary role; now pro by default
+FLASH_MODEL = os.environ.get("DEEPSEEK_FLASH_MODEL") or MODEL      # auxiliary role, not a model name
 VISION_MODEL = os.environ.get("DEEPSEEK_VISION_MODEL") or MODEL    # escape hatch if pro rejects images
 KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 PASSWORD = os.environ.get("TUTOR_PASSWORD", "")

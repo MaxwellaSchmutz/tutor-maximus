@@ -366,8 +366,7 @@ def test_an_unchanged_fingerprint_makes_no_model_call(env):
     again = build.build(COURSE)
     assert again == {"build_id": first["build_id"], "status": "unchanged", "added": 0, "changed": 0, "retired": 0,
                      "kept": [], "issues": {"contradiction": 1}}
-    silent = DemoProvider({})  # any call would raise: no purpose is scripted beyond the defaults
-    silent.fail = {"*"}
+    silent = DemoProvider(fail={"*"})  # any call would raise
     assert KnowledgeBuilder(store, silent, env[2]).build(COURSE)["status"] == "unchanged"
     assert len(ai.calls) == calls and silent.calls == []
     assert snapshot == {t: store.rows(f"SELECT * FROM {t} ORDER BY 1,2,3") for t in snapshot}

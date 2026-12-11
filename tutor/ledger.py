@@ -200,9 +200,3 @@ def observations(db_or_c, course_id, skill_id=None, dimension=None):
         if "no such table" not in str(exc):
             raise
         return []
-
-
-def seen_family(c, course_id, skill_id, family):
-    """True when any observation, counted or not, already exists for this skill and task family."""
-    return c.execute("SELECT 1 FROM lm_observations WHERE course_id=? AND skill_id=? AND family=? LIMIT 1",
-                     (course_id, skill_id, family)).fetchone() is not None

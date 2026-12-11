@@ -23,7 +23,7 @@ async function send(path,body){let r=await fetch(path,{method:'POST',headers:{'C
 document.querySelector('form').oninput=()=>{if(!state)return;let body=fields();localStorage.setItem(draftKey(),JSON.stringify(body));clearTimeout(timer);timer=setTimeout(()=>send('draft',body).catch(()=>{}),800)};
 el('mode').onchange=()=>{if(state)modeChanged()};
 el('hint').onclick=async()=>{if(!state)return;el('hint').disabled=true;el('status').textContent='Finding a hint…';try{let h=await send('hint',{turn:state.turn,plan:el('plan').value,code:el('code').value,mode:el('mode').value});state.hints=h.hints;hintsShown(h.hints);el('status').textContent=''}catch(e){el('status').textContent=e.message}finally{el('hint').disabled=false}};
-el('prepare').onclick=async()=>{el('prepare').disabled=true;el('status').textContent='Preparing…';try{show(await send('practice'));el('status').textContent=''}catch(e){el('phase').textContent=e.message}finally{el('prepare').disabled=false}};
+el('prepare').onclick=async()=>{el('prepare').disabled=true;el('phase').textContent='Preparing your next exercise…';try{show(await send('practice'))}catch(e){el('phase').textContent=e.message}finally{el('prepare').disabled=false}};
 document.querySelector('form').onsubmit=async e=>{e.preventDefault();if(!state)return;let key=draftKey();clearTimeout(timer);el('send').disabled=true;el('status').textContent='Reviewing your work…';try{let s=await send('answer',fields());localStorage.removeItem(key);show(s);el('status').textContent='Attempt saved.';el('last').scrollIntoView()}catch(e){el('status').textContent=e.message}finally{el('send').disabled=false}};
 fetch('state').then(r=>r.json()).then(show).catch(()=>el('status').textContent='Could not open the session. Refresh to retry.');
 </script></html>

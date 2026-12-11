@@ -41,7 +41,7 @@ def quote(text, limit=40):
 
 
 def dimensions(text, gaps=(), unknown=(), quotes=None):
-    """Per-dimension grader verdicts (plan 3.6) whose quotes are literal substrings of text."""
+    """Per-dimension grader verdicts whose quotes are literal substrings of text."""
     base, out = quote(text), {}
     for d in DIMENSIONS:
         q = (quotes or {}).get(d, base)

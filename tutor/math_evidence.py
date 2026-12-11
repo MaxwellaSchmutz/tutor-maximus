@@ -23,7 +23,6 @@ from .db import dumps
 RUBRIC_VERSION = "m290-dim-1"
 DIMENSIONS = registry.DIMENSIONS
 WRITTEN = ("notation", "communication")
-RESULTS = ("ok", "gap", "unknown")
 BACKFILL_MARK = "lm_backfill_v1"
 TENTATIVE = "tentative; focused check required"
 SUPPORTED = "supported by focused check"
@@ -243,14 +242,14 @@ def _unaided(c, episode, mode):
                 and not _helps_before(episode.get("assistance"), episode.get("answered")))
 
 
-def record_chat_episode(c, *, course_id, episode, specific, dimensions, challenge_verified, mode, grader_model, unaided=None):
+def record_chat_episode(c, *, course_id, episode, specific, dimensions, challenge_verified, mode, grader_model):
     """One observation for an episode's first answer, on the requirement it was mapped to. No row when unmapped.
 
     dimensions=None means the first answer was graded earlier: its saved verdicts are read back.
     The condition is decided from facts known before grading. A first answer given unaided
     on a task verified as new is independent evidence whether it was right or wrong;
     chat_episodes.independent (which also requires a correct answer) still decides success.
-    unaided=None reads the saved fact (see note_unaided).
+    Whether it was unaided is the saved fact (see note_unaided).
     """
     ensure_schema(c)
     outcome = CHAT_OUTCOMES.get(episode.get("outcome"))
@@ -262,9 +261,7 @@ def record_chat_episode(c, *, course_id, episode, specific, dimensions, challeng
         saved = _row(c, "SELECT dimensions FROM chat_episode_findings WHERE episode_id=? AND attempt_index=0", (episode["id"],))
         dimensions = _json(saved[0], {}) if saved else None
     independent = bool(episode.get("independent"))
-    if unaided is None:
-        unaided = _unaided(c, episode, mode)
-    counted_gap = bool(unaided) and outcome == "gap" and mode != "HOMEWORK"
+    counted_gap = _unaided(c, episode, mode) and outcome == "gap" and mode != "HOMEWORK"
     condition = ("independent_unfamiliar" if independent or counted_gap else "homework" if mode == "HOMEWORK"
                  else "assisted" if _helps_before(episode.get("assistance"), episode.get("answered")) else "independent_repeat")
     return _write(c, source="chat_episode", source_id=episode["id"], course_id=course_id, skill_id=specific["goal_id"],

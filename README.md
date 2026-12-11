@@ -42,14 +42,7 @@ Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127
 
 ## Model routing
 
-Every model role uses `deepseek-v4-pro` by default, with thinking disabled. Four settings exist, and each of the last three falls back to the first when unset or blank.
-
-| Variable | Role |
-| --- | --- |
-| `DEEPSEEK_MODEL` | default for every role, and the Python tutor |
-| `DEEPSEEK_COORDINATOR_MODEL` | planning, tutoring replies, course-map building |
-| `DEEPSEEK_FLASH_MODEL` | auxiliary checks and source structuring |
-| `DEEPSEEK_VISION_MODEL` | every call that attaches an image |
+Every model role uses `deepseek-v4-pro` by default, with thinking disabled. `DEEPSEEK_MODEL` changes the default; `DEEPSEEK_COORDINATOR_MODEL`, `DEEPSEEK_FLASH_MODEL` and `DEEPSEEK_VISION_MODEL` override one role each and are described in [.env.example](.env.example) and the [architecture document](docs/ARCHITECTURE.md#model-roles-and-routing).
 
 Image input on `deepseek-v4-pro` was confirmed by one live call with a synthetic image (`python tests/live_vision_model.py`, which needs the real key and is not part of the suite). If a model you configure rejects images, set `DEEPSEEK_VISION_MODEL` to one that accepts them.
 
@@ -63,11 +56,11 @@ python -m pytest tests -q
 python scripts/demo.py --scenario all
 ~~~
 
-The tests cover the provider adapter and model routing, secure phone uploads, the evidence ledger and learner model, the selector and explanations, the course map and its extraction, both tutors’ evidence rules and HTTP routes, backup, and isolation of the two tutors’ records. Time in them is simulated. A default run reads no private file: tests that need the owner’s own course library or chat export are skipped unless `TUTOR_REAL_DATA_TESTS=1` is set.
+Time in the tests is simulated. A default run reads no private file: tests that need the owner’s own course library or chat export are skipped unless `TUTOR_REAL_DATA_TESTS=1` is set.
 
-Full-suite result for this revision, recorded on 2026-12-10 from a default isolated run with no key and no network: 807 passed, 13 skipped, 0 failed, in about 15 minutes. The 467 tests tracked in this repository all passed and none was skipped. The remaining 340 passed and 13 skipped are local tests kept outside the repository. The 13 need the owner’s private chat export or course library: nine of them were then run with `TUTOR_REAL_DATA_TESTS=1` and passed, and four (three that need a private import profile, one that reads the real course library) were not run for this release.
+Result recorded on 2026-12-11 from a default run with no key and no network: 805 passed, 13 skipped, 0 failed, in about 15 minutes. The 465 tests tracked in this repository all passed. The other 340 passed and the 13 skipped are local tests kept outside the repository; the skipped ones need the owner’s private files.
 
-The demo walks both tutors through five scripted scenarios and asserts each end state: a proof with sound reasoning and an undeclared variable; a sound plan with a broken `def` line; a course built from two uploaded files; a return after a restart and a simulated day; and both tutors explaining themselves. On this revision a full run passes 93 scenario assertions and 4 isolation checks. The first scenario runs in the goal loop, which is opened from the earlier workspace (`/?classic=1`): the enforced handling of a missing written step lives there, and in the default chat the same answer is recorded as evidence while the reply is the model's. The learner in the demo is the script and every grade is a fixture, so a passing run shows what the application does with a given grade. It is not evidence that anyone learned anything. `--scenario A` (or B to E) runs one scenario with the ones it continues, `--json OUT` writes the report, and `--serve` starts both applications on loopback with the fake model for a manual look.
+The demo walks both tutors through five scripted scenarios and asserts each end state (93 scenario assertions and 4 isolation checks): a proof with sound reasoning and an undeclared variable; a sound plan with a broken `def` line; a course built from two uploaded files; a return after a restart and a simulated day; and both tutors explaining themselves. The learner in the demo is the script and every grade is a fixture, so a passing run shows what the application does with a given grade. It is not evidence that anyone learned anything. [What each test and scenario covers](docs/RELIABILITY.md).
 
 ## Scripts
 

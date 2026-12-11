@@ -85,7 +85,7 @@ The page has no login of its own. A POST whose `Origin` is not the page's own or
 
 A blank value means "use the default". Image input on `deepseek-v4-pro` was confirmed by one live call with a synthetic image (`tests/live_vision_model.py`, a script the operator runs with the real key; it is not part of the test suite). If a future model rejects images, set `DEEPSEEK_VISION_MODEL` to one that accepts them; no code change is needed.
 
-`tutor/demo_provider.DemoProvider` is a scripted stand-in with the same `complete` method. Every tracked test and the demo use it. It raises `AssertionError` for a purpose that has neither a script nor a built-in default, and a test scans the application source so a new prompt cannot be added without one.
+`tutor.demo_provider.DemoProvider` is a scripted stand-in with the same `complete` method. Every tracked test and the demo use it. It raises `AssertionError` for a purpose that has neither a script nor a built-in default, and a test scans the application source so a new prompt cannot be added without one.
 
 ## The shared core
 
@@ -167,7 +167,7 @@ Only active skill nodes are candidates. Skills the goal loop has blocked, and re
 
 The goal loop's exit gate (`goal_loop.py`) is unchanged and still decides the goal's status. A goal becomes `ready` when the full target was solved independently in the diagnostic, or when a related task and an uncued task were both solved independently. It becomes `retained` when a later review of the full target succeeds independently after an actual delay of at least one day.
 
-The core adds a stricter advisory rule, `readiness-1` (`learner_model.readiness`). `ready_to_advance` needs all of: at least two counted successes; successes in at least two task families; the latest counted outcome a success; recent outcomes not inconsistent; no dimension whose latest counted outcome is a gap. `retained` also needs the latest delayed check to be a success. The core never writes the goal loop's status. Where the two disagree the explanation shows both, with the goal loop's status labelled as an external gate.
+The core adds an advisory rule, `readiness-1` (`learner_model.readiness`), defined in [BAYESIAN-LEARNING.md](BAYESIAN-LEARNING.md#readiness). The core never writes the goal loop's status. Where the two disagree the explanation shows both, with the goal loop's status labelled as an external gate.
 
 ## How the chat uses the core
 
@@ -205,8 +205,7 @@ The core adds a stricter advisory rule, `readiness-1` (`learner_model.readiness`
 - Single learner. There is no account model and no per-learner separation of evidence.
 - Most grades are produced by a model. They are stored as provisional observations, and nothing in the code can verify them except the Python parser and the literal-quote checks.
 - The estimates are uncalibrated. No fitted parameter exists anywhere in the model.
-- A chat answer reaches the ledger only when it was matched to a course requirement, and only its first answer does; revisions add no row. A wrong first answer counts as a gap only when it was unaided on a task verified as new, and that gap rests on a single model grade.
-- `readiness-1` looks at recent outcomes, not at the mean: two counted successes in two task families with the latest outcome a success read `ready_to_advance` unless the last six outcomes reverse twice. A run of gaps followed by two successes is therefore ready at a low mean. The explanation shows both.
+- The limits of the evidence rules themselves (what a chat answer adds to the ledger, how `readiness-1` reads a run of gaps) are listed in [RELIABILITY.md](RELIABILITY.md#known-limits-of-the-evidence-rules).
 - The application-enforced handling of a sound answer with a missing written step (fixed wording, no prerequisite probe, a fresh unaided task) exists in the goal loop, which is opened from the earlier workspace (`/?classic=1`). In the default chat the same answer is recorded with its per-dimension verdicts and a tentative finding, and the reply and the follow-up are the model's.
 - Under selector rule 5, practice is not recommended for a course until every unblocked skill has one counted observation. On Math 290 that is 35 skills.
 - A graph built from uploads is machine-made and unreviewed. The course map says so, and its issues list what was flagged; an unflagged error is still possible.

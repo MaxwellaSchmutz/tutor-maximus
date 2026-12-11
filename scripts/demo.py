@@ -841,7 +841,7 @@ def scenario_d(w, r):
     r.check("Math: the selector's reason was a delayed review of this goal, which is listed as due", (why["rule"], why["skill_id"]) == ("delayed_review", GOAL)
             and any(source == "goal loop" for _, source in due), (why["rule"], due))
     r.check("Math: the cold review chose the goal itself, on a new task with no help", opened["loop"]["goal_id"] == GOAL and opened["loop"]["phase"] == "review"
-            and opened["independent"] is True and opened["question"]["prompt"] not in (math_after["question"]["prompt"],), opened["loop"])
+            and opened["independent"] is True and opened["question"]["prompt"] != math_after["question"]["prompt"], opened["loop"])
     r.check("Math: the delayed success is counted, the goal is retained and the interval grew",
             len(mine["counted"]) == 4 and mine["external_gate"]["status"] == "retained" and estimate["review"]["interval_days"] == 6 and mine["readiness"]["state"] == "retained", estimate["review"])
     r.check("Math: every earlier record is still present and the helped one is still not counted", whys(mine["not_counted"]) == ["assisted: not independent evidence"]
@@ -977,7 +977,7 @@ def isolation(w):
     return checks
 
 
-def run(scenario="all", root=None, quiet=True, keep=False):
+def run(scenario="all", root=None, quiet=True):
     """Run one scenario (with the ones it continues) or all of them. Returns the JSON-serialisable report."""
     if scenario != "all" and scenario not in SCENARIOS:
         raise ValueError("scenario must be one of A, B, C, D, E or all")
@@ -1006,7 +1006,7 @@ def run(scenario="all", root=None, quiet=True, keep=False):
             for body in reports:
                 body["requested"] = body["scenario"] in letters
     finally:
-        if made and not keep:
+        if made:
             shutil.rmtree(root, ignore_errors=True)
     passed = all(body["passed"] for body in reports) and all(c["passed"] for c in checks)
     say("")
@@ -1017,7 +1017,7 @@ def run(scenario="all", root=None, quiet=True, keep=False):
     say("Result: " + ("all assertions passed. " if passed else "AT LEAST ONE ASSERTION FAILED. ") + "These are checks of application behaviour on scripted inputs, not of learning.")
     return {"notice": NOTICE, "simulated_time": True, "clock": {"start": START, "jumps": jumps}, "provider": "tutor.demo_provider.DemoProvider (scripted fake)",
             "evidence_of_learning": False, "requested": letters, "scenarios": reports, "isolation": checks, "passed": passed,
-            "data": str(root) if keep or not made else "temporary directory, deleted", "transcript": lines}
+            "data": "temporary directory, deleted" if made else str(root), "transcript": lines}
 
 
 def serve(root, ports=(8765, 8766)):

@@ -16,7 +16,6 @@ from .learner_model import DISCLAIMER, weight
 
 MIN_SCORED = 20
 SHADOW_DISCOUNT = 0.8
-NOTE = DISCLAIMER
 
 
 def fixed_half(history):
@@ -71,7 +70,7 @@ def replay(observations, predictors=None):
         y = 1 if o.outcome == "success" else 0
         out.append({"obs_id": o.obs_id, "y": y, "q": {name: float(f(list(seen))) for name, f in predictors.items()}})
         seen.append(y)
-        families.update((o.family, (o.dimension, o.family)))
+        families.add(o.family)
     return out
 
 
@@ -103,10 +102,10 @@ def report(observations):
     out = {"n": n, "min_scored": MIN_SCORED, "insufficient_data": n < MIN_SCORED, "scores": None,
            "predictors": names, "shadow_beats_beta": None, "calibrated": False}
     if n < MIN_SCORED:
-        out["note"] = f"{n} scored prediction{'' if n == 1 else 's'}; at least {MIN_SCORED} are needed before any score is reported. {NOTE}."
+        out["note"] = f"{n} scored prediction{'' if n == 1 else 's'}; at least {MIN_SCORED} are needed before any score is reported. {DISCLAIMER}."
         return out
     out["scores"] = {name: {"brier": brier((row["q"][name], row["y"]) for row in scored),
                             "log_loss": log_loss((row["q"][name], row["y"]) for row in scored)} for name in names}
     out["shadow_beats_beta"] = out["scores"]["beta_recency_shadow"]["brier"] < out["scores"]["beta"]["brier"]
-    out["note"] = f"{n} scored predictions from one learner, each made before its outcome was seen. Lower is better; a constant 0.5 scores Brier 0.25. {NOTE}."
+    out["note"] = f"{n} scored predictions from one learner, each made before its outcome was seen. Lower is better; a constant 0.5 scores Brier 0.25. {DISCLAIMER}."
     return out

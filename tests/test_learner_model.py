@@ -139,7 +139,6 @@ def test_weight_rules_apply_in_order():
     assert lm.weight(ob(1, "unknown", condition="assisted"), {"fam:1"}) == (0.0, "not assessed or grade uncertain")
     assert lm.weight(ob(1, condition="guided"), {"fam:1"}) == (0.0, "guided: not independent evidence")
     assert lm.weight(ob(1), {"fam:1"}) == (0.0, "repeat of a task family already counted")
-    assert lm.weight(ob(1), {("overall", "fam:1")}) == (0.0, "repeat of a task family already counted")
     assert lm.weight(ob(1), {"fam:2"}) == (1.0, "independent, new task family")
     assert lm.weight({"outcome": "gap", "condition": "independent_unfamiliar", "family": "x"}, set())[0] == 1.0
 

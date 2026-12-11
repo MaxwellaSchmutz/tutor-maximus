@@ -59,7 +59,7 @@ sudo systemctl start tutor-update.timer
 
 The copy of the script in a checkout older than this revision accepts only the proof tutor's directory. Before the first release that includes this revision, copy /opt/tutor/python-data with `sudo cp -a` instead, while the containers are stopped. Without Python on the host, `sudo cp -a` of both directories while the containers are stopped is also a consistent copy.
 
-A backup holds private learner records. Keep it on the encrypted volume and do not copy it off the host unencrypted.
+A backup holds private learner records. Keep it readable by root only and do not copy it off the host unencrypted.
 
 To restore, stop the timer and the containers, move the current directory aside, copy the backup into its place, give it back to the container user, and start again:
 

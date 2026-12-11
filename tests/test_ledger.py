@@ -194,15 +194,6 @@ def test_amend_rejects_unknown_kinds_and_unknown_observations(db):
     assert count(db, "lm_events") == 0
 
 
-def test_seen_family_is_per_course_and_skill(db):
-    put(db, ob(1, "unknown", family="task:1", condition="assisted"))
-    with db.connect() as c:
-        assert ledger.seen_family(c, "c1", "s.one", "task:1") is True
-        assert ledger.seen_family(c, "c1", "s.one", "task:2") is False
-        assert ledger.seen_family(c, "c1", "s.two", "task:1") is False
-        assert ledger.seen_family(c, "c2", "s.one", "task:1") is False
-
-
 def test_record_rolls_back_with_the_callers_transaction(db):
     with pytest.raises(RuntimeError):
         with db.transaction() as c:
