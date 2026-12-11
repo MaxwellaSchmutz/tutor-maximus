@@ -35,7 +35,7 @@ class UploadCancelled(Exception):
 
 
 class ContextUploads:
-    def __init__(self, store, vision=None):
+    def __init__(self, store, vision=None, recover=True):
         self.store = store
         self.vision = vision
         self.digests = None
@@ -71,9 +71,11 @@ class ContextUploads:
                 CREATE VIRTUAL TABLE IF NOT EXISTS context_protected_fts USING fts5(
                   protected_id UNINDEXED, text, tokenize='unicode61');
             ''')
-            # Indexing happens in the service process; interrupted work can be retried.
-            c.execute("UPDATE context_uploads SET status='failed',phase='interrupted',error='Indexing was interrupted. Retry indexing; the original file is saved.',updated=? WHERE status='indexing'", (time.time(),))
-            c.execute("UPDATE context_uploads SET status='failed',phase='interrupted',error='Cancellation was interrupted. Remove the saved file again to finish cancellation.',updated=? WHERE status='cancel_requested'", (time.time(),))
+            # Indexing happens in the service process; interrupted work can be retried. A second process opening the same
+            # store (recover=False) must not mark the server's uploads in progress as failed.
+            if recover:
+                c.execute("UPDATE context_uploads SET status='failed',phase='interrupted',error='Indexing was interrupted. Retry indexing; the original file is saved.',updated=? WHERE status='indexing'", (time.time(),))
+                c.execute("UPDATE context_uploads SET status='failed',phase='interrupted',error='Cancellation was interrupted. Remove the saved file again to finish cancellation.',updated=? WHERE status='cancel_requested'", (time.time(),))
 
     @staticmethod
     def public(row):

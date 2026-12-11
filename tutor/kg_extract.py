@@ -88,6 +88,12 @@ def retire_for_pages(c, course_id, page_ids, now=None):
     An extracted node whose every source page is gone is marked 'retired' (never deleted, so
     ledger rows keep their target); other extracted rows just stop citing the removed pages.
     An extracted link left with no page reference becomes 'unsupported'. Seed rows are untouched.
+
+    Text worded from the removed material goes with it: the summary of every node that cited
+    a removed page is blanked (the next build writes it again from what remains), an open
+    issue that cited one is resolved with its quoted passages removed, and the cached model
+    answers that mention those pages or quotes are dropped. Rows are updated, not deleted;
+    only the cache, which holds model output and no learner record, loses rows.
     """
     gone = set(page_ids)
     if not gone or not _table(c, "kg_nodes"):
@@ -100,10 +106,12 @@ def retire_for_pages(c, course_id, page_ids, now=None):
         left = [s for s in sources if s not in gone]
         if len(left) == len(sources):
             continue
+        body = json.loads(c.execute("SELECT body FROM kg_nodes WHERE id=?", (nid,)).fetchone()[0] or "{}")
+        body.pop("summary", None)
         if left:
-            c.execute("UPDATE kg_nodes SET sources=?,updated=? WHERE id=?", (dumps(left), now, nid))
+            c.execute("UPDATE kg_nodes SET sources=?,body=?,updated=? WHERE id=?", (dumps(left), dumps(body), now, nid))
         else:
-            c.execute("UPDATE kg_nodes SET status='retired',updated=? WHERE id=?", (now, nid))
+            c.execute("UPDATE kg_nodes SET status='retired',body=?,updated=? WHERE id=?", (dumps(body), now, nid))
             retired += 1
     for src, dst, kind, raw in c.execute("SELECT src,dst,kind,sources FROM kg_edges WHERE course_id=? AND origin='extracted' AND status!='retired'",
                                          (course_id,)).fetchall():
@@ -112,6 +120,22 @@ def retire_for_pages(c, course_id, page_ids, now=None):
         if len(left) != len(sources):
             c.execute("UPDATE kg_edges SET sources=?,status=CASE WHEN ?='[]' THEN 'unsupported' ELSE status END "
                       "WHERE course_id=? AND src=? AND dst=? AND kind=?", (dumps(left), dumps(left), course_id, src, dst, kind))
+    quoted = []
+    if _table(c, "kg_issues"):
+        for iid, kind, detail, raw in c.execute("SELECT id,kind,detail,sources FROM kg_issues WHERE course_id=? AND status='open'",
+                                                (course_id,)).fetchall():
+            sources = json.loads(raw)
+            left = [s for s in sources if s not in gone]
+            if len(left) != len(sources):
+                # One side of the comparison is gone; the next build raises the issue again if it still applies.
+                quoted.append(detail)
+                c.execute("UPDATE kg_issues SET sources=?,status='resolved',detail=? WHERE id=?",
+                          (dumps(left), "A %s issue was closed because material it cited was removed." % kind.replace("_", " "), iid))
+    if _table(c, "kg_merge_cache"):
+        for key, raw in c.execute("SELECT hash,body FROM kg_merge_cache").fetchall():
+            quotes = [q for q in (json.loads(raw).get("quotes") or []) if isinstance(q, str) and q] if key.startswith("kgc:") else []
+            if any(page_id in raw for page_id in gone) or (quotes and any(all(q in detail for q in quotes) for detail in quoted)):
+                c.execute("DELETE FROM kg_merge_cache WHERE hash=?", (key,))
     return retired
 
 

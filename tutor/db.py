@@ -22,7 +22,9 @@ def digest(value):
 
 
 class Store:
-    def __init__(self, root=DATA):
+    def __init__(self, root=DATA, recover=True):
+        # recover=False is for a second process (an operator script) opening a store the server may be using:
+        # crash recovery belongs to the one process that owns the running jobs.
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "files").mkdir(exist_ok=True)
@@ -82,7 +84,8 @@ class Store:
                                ("owner_secret", secrets.token_hex(32))]:
                 c.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (key, dumps(value)))
             # Interrupted jobs are recoverable, never silently treated as completed.
-            c.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('queued','running')")
+            if recover:
+                c.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('queued','running')")
         with contextlib.closing(sqlite3.connect(self.keypath)) as c:
             c.execute("CREATE TABLE IF NOT EXISTS keys (item_id TEXT PRIMARY KEY, body TEXT NOT NULL)")
             c.commit()

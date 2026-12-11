@@ -36,7 +36,7 @@ def fingerprint(value):
 
 
 class SourceDigests:
-    def __init__(self, store, flash, pro):
+    def __init__(self, store, flash, pro, recover=True):
         self.store, self.flash, self.pro = store, flash, pro
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='source-digest')
         self.lock = threading.Lock()
@@ -59,9 +59,13 @@ class SourceDigests:
               CREATE VIRTUAL TABLE IF NOT EXISTS source_digest_fts USING fts5(
                 source_id UNINDEXED,part_id UNINDEXED,page_id UNINDEXED,text);
             ''')
-            c.execute("UPDATE source_digests SET status='interrupted',error='Source preparation was interrupted. Resume to use the saved work.' WHERE status IN ('queued','running')")
-            interrupted=[r['source_id'] for r in c.execute('''SELECT d.source_id FROM source_digests d
-                JOIN sqlite_master m ON m.type='table' AND m.name='course_sources' WHERE d.status='interrupted' ''')]
+            # Only the process that owns the running maps recovers them. A second process (recover=False) would otherwise
+            # mark the server's maps in progress as interrupted and start mapping every course's sources a second time.
+            interrupted=[]
+            if recover:
+                c.execute("UPDATE source_digests SET status='interrupted',error='Source preparation was interrupted. Resume to use the saved work.' WHERE status IN ('queued','running')")
+                interrupted=[r['source_id'] for r in c.execute('''SELECT d.source_id FROM source_digests d
+                    JOIN sqlite_master m ON m.type='table' AND m.name='course_sources' WHERE d.status='interrupted' ''')]
         # Resume off the startup path: computing a manifest reads the original file.
         if interrupted:self.pool.submit(self._resume,interrupted)
 

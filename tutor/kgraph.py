@@ -354,6 +354,43 @@ def _public(value):
     return value
 
 
+def hide_pages(g, hidden):
+    """g without whatever rests only on the given source pages. Pure; nothing is written.
+
+    For material set aside after a build. An extracted node whose every source page is hidden
+    is left out together with its links; one that also rests on other pages keeps those
+    pages and loses its summary, which may have been worded from the hidden text. Extracted
+    links and issues that cite a hidden page are left out. Seed rows are untouched. Taking
+    the material back in restores the view at once, with no rebuild.
+    """
+    hidden = set(hidden or ())
+    if not hidden:
+        return g
+    nodes = {}
+    for nid, node in g["nodes"].items():
+        sources = node.get("sources") or []
+        if node.get("origin") == "extracted" and any(s in hidden for s in sources):
+            left = [s for s in sources if s not in hidden]
+            if not left:
+                continue
+            node = dict(node, sources=left, body={k: v for k, v in (node.get("body") or {}).items() if k != "summary"})
+        nodes[nid] = node
+    edges = []
+    for edge in g["edges"]:
+        if edge["src"] not in nodes or edge["dst"] not in nodes:
+            continue
+        sources = edge.get("sources") or []
+        if edge.get("origin") == "extracted" and any(s in hidden for s in sources):
+            left = [s for s in sources if s not in hidden]
+            if not left:
+                continue
+            edge = dict(edge, sources=left)
+        edges.append(edge)
+    issues = [i for i in g.get("issues", []) if not any(s in hidden for s in i.get("sources") or [])
+              and (not i.get("node_ids") or any(n in nodes for n in i["node_ids"]))]
+    return dict(g, nodes=nodes, edges=edges, issues=issues)
+
+
 def public_view(g, page_lookup=None):
     """The learner-visible graph: {'course_id', 'nodes': [...], 'edges', 'issues', 'build'}.
 

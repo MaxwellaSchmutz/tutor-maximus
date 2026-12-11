@@ -236,6 +236,13 @@ class Learning:
             # When the course has an extracted knowledge graph, its skills are the skill map;
             # the model only writes practice for them.
             graph = self.graph_skills(course_id)
+            mapped = {f"{course_id}.{s['slug']}" for s in graph}
+            if graph and any(e["id"] not in mapped for e in existing):
+                # This course was prepared before it had a course map: it already has skills, perhaps with recorded progress,
+                # that the map does not own. Adding the map's skills beside them would start a second skill set and create
+                # goals only for the new one, which moves the earlier topics out of reach in the workspace. Nothing can yet
+                # say which earlier skill is which map node, so this course keeps its own skill map.
+                graph = []
             if graph:
                 preparation_context["required_skills"] = [{k: s[k] for k in ("slug", "label", "description", "prerequisites")} for s in graph[:8]]
             stage='homework_safety'

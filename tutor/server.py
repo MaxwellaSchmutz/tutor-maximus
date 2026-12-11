@@ -31,7 +31,7 @@ from .source_practice import create_source_practice_router
 from .phone_photo import PhonePhotos, hosted_router
 
 
-PREPARE_WAIT = 900      # seconds a prepare job waits for source maps before asking for a retry
+PREPARE_WAIT = 900      # seconds a prepare job waits for source maps without any progress before asking for a retry
 PREPARE_POLL = 0.5
 
 
@@ -112,10 +112,14 @@ def create_app(root=None, ai_override=None):
             else:
                 store.finish_job(job_id, 'running', {'message': 'Building source maps…', 'stage': name})
                 state = source_digests.enqueue_course(course_id, retry=replenish)
-                deadline = time.monotonic() + PREPARE_WAIT
+                moved = lambda s: tuple(s.get(k) for k in ('done_parts', 'ready', 'partial', 'failed'))
+                deadline, progress = time.monotonic() + PREPARE_WAIT, moved(state)
                 while state['waiting'] and time.monotonic() < deadline:
                     time.sleep(PREPARE_POLL)
                     state = source_digests.status(course_id)
+                    if moved(state) != progress:
+                        # A textbook needs many model calls. The wait ends on a stall, not on a total that large material cannot meet.
+                        deadline, progress = time.monotonic() + PREPARE_WAIT, moved(state)
                     store.finish_job(job_id, 'running', {'message': 'Building source maps…', 'stage': name,
                                                          'done': state['done_parts'], 'total': state['total_parts']})
                 if state['waiting']:

@@ -726,3 +726,142 @@ def test_ingest_script_indexes_maps_and_builds_a_folder_and_a_rerun_changes_noth
 
 def test_extract_version_is_part_of_the_contract():
     assert EXTRACT_VERSION == "kg-1"
+
+
+def test_ingest_script_stops_on_a_manifest_entry_that_matches_no_file(tmp_path, capsys):
+    ingest = load_script()
+    folder, data = tmp_path / "material", tmp_path / "data"
+    folder.mkdir()
+    (folder / "week1.md").write_text("Quartiles split sorted values into four equal groups.", encoding="utf-8")
+    (folder / "midterm_solutions.txt").write_text(KEY_CANARY, encoding="utf-8")
+    (tmp_path / "roles.json").write_text(json.dumps({"midterm-solutions.txt": "key"}), encoding="utf-8")     # hyphen for underscore
+    with pytest.raises(ValueError, match="midterm-solutions.txt"):
+        ingest.run(data, "intro-stats", folder, ingest.load_roles(tmp_path / "roles.json"), ai=DemoProvider(), poll=0.05)
+    assert ingest.main(["--data", str(data), "--course", "intro-stats", "--folder", str(folder), "--roles", str(tmp_path / "roles.json")]) == 2
+    assert not (data / "workspace.sqlite3").exists()                           # nothing was saved: the answers were never filed as notes
+    assert KEY_CANARY not in capsys.readouterr().out
+
+
+def test_ingest_script_refuses_to_add_a_second_copy_of_a_file_under_another_type(tmp_path, capsys):
+    ingest = load_script()
+    folder, data = tmp_path / "material", tmp_path / "data"
+    folder.mkdir()
+    (folder / "week1.md").write_text("Quartiles split sorted values into four equal groups.", encoding="utf-8")
+    (folder / "midterm_solutions.txt").write_text(KEY_CANARY, encoding="utf-8")
+    ai = DemoProvider()
+    first = ingest.run(data, "intro-stats", folder, {}, ai=ai, poll=0.05)      # no manifest: the documented default files everything as notes
+    assert first["uploads"] == {"ready": 2} and first["build"]["status"] == "complete"
+    store = Store(data)
+    sources = lambda: sorted((r["name"], r["role"]) for r in store.rows("SELECT name,role FROM course_sources"))
+    assert sources() == [("midterm_solutions.txt", "notes"), ("week1.md", "notes")]
+    before = (len(ai.calls), store.rows("SELECT * FROM kg_nodes ORDER BY id"), store.one("SELECT COUNT(*) n FROM kg_builds")["n"])
+    # Correcting the type must not leave the earlier copy live beside a new one while the report says all is well.
+    (tmp_path / "roles.json").write_text(json.dumps({"midterm_solutions.txt": "key"}), encoding="utf-8")
+    again = ingest.run(data, "intro-stats", folder, ingest.load_roles(tmp_path / "roles.json"), ai=ai, poll=0.05)
+    assert [(p["name"], p["status"]) for p in again["problems"]] == [("midterm_solutions.txt", "role_conflict")]
+    assert "Already saved as notes" in again["problems"][0]["error"] and again["build"]["status"] == "not_run" and again["uploads"] == {}
+    assert sources() == [("midterm_solutions.txt", "notes"), ("week1.md", "notes")]         # exactly one row for the file, and it is named in the report
+    assert (len(ai.calls), store.rows("SELECT * FROM kg_nodes ORDER BY id"), store.one("SELECT COUNT(*) n FROM kg_builds")["n"]) == before
+    assert ingest.main(["--data", str(data), "--course", "intro-stats", "--folder", str(folder), "--roles", str(tmp_path / "roles.json")]) == 2
+    out = capsys.readouterr().out
+    assert "role_conflict" in out and KEY_CANARY not in out
+    # After the operator removes the earlier copy, the corrected run files it as a key and its text leaves the graph.
+    uploads = ContextUploads(store, recover=False)
+    wrong = store.one("SELECT u.id FROM context_uploads u JOIN course_sources s ON s.id=u.source_id WHERE s.name='midterm_solutions.txt'")["id"]
+    uploads.delete("intro-stats", wrong)
+    fixed = ingest.run(data, "intro-stats", folder, ingest.load_roles(tmp_path / "roles.json"), ai=ai, poll=0.05)
+    assert fixed["problems"] == [] and sources() == [("midterm_solutions.txt", "key"), ("week1.md", "notes")]
+    assert KEY_CANARY not in json.dumps(kgraph.public_view(kgraph.graph(store, "intro-stats")))
+
+
+def test_operator_tools_do_not_run_the_servers_crash_recovery_or_map_other_courses(tmp_path):
+    ingest = load_script()
+    data = tmp_path / "data"
+    for course in ("course-y", "course-x"):
+        (tmp_path / course).mkdir()
+        (tmp_path / course / "notes.md").write_text("Synthetic notes for %s: a median is the middle value." % course, encoding="utf-8")
+    assert ingest.run(data, "course-y", tmp_path / "course-y", {}, ai=DemoProvider(), poll=0.05)["build"]["status"] == "complete"
+    store = Store(data)
+    source = store.one("SELECT id FROM course_sources WHERE course_id='course-y'")["id"]
+    upload = store.one("SELECT id FROM context_uploads WHERE course_id='course-y'")["id"]
+    # The state a running server leaves while it works on course Y: a job, a map and an upload in progress.
+    store.execute("INSERT INTO jobs VALUES ('job-y','prepare','course-y','','running','{}',?,?)", (time.time(), time.time()))
+    store.execute("UPDATE source_digests SET status='running' WHERE source_id=?", (source,))
+    store.execute("DELETE FROM source_digest_units WHERE source_id=?", (source,))
+    store.execute("DELETE FROM source_digest_merges WHERE source_id=?", (source,))
+    store.execute("UPDATE context_uploads SET status='indexing' WHERE id=?", (upload,))
+    ai = DemoProvider()
+    report = ingest.run(data, "course-x", tmp_path / "course-x", {}, ai=ai, poll=0.05)
+    assert report["build"]["status"] == "complete"
+    assert store.one("SELECT status FROM jobs WHERE id='job-y'")["status"] == "running"
+    assert store.one("SELECT status FROM source_digests WHERE source_id=?", (source,))["status"] == "running"
+    assert store.one("SELECT status FROM context_uploads WHERE id=?", (upload,))["status"] == "indexing"
+    mapped = {json.dumps(c) for p, c in ai.calls if p.startswith("source_digest")}
+    assert mapped and not any("course-y" in text for text in mapped)            # only its own course was mapped
+    # The server itself, starting after a crash, still recovers all three.
+    recovered = Store(data)
+    ContextUploads(recovered)
+    digests = SourceDigests(recovered, DemoProvider(), DemoProvider())
+    try:
+        assert recovered.one("SELECT status FROM jobs WHERE id='job-y'")["status"] == "interrupted"
+        assert recovered.one("SELECT status FROM context_uploads WHERE id=?", (upload,))["status"] == "failed"
+    finally:
+        digests.close()
+
+
+# --- text of removed or set-aside material does not stay behind -------------------------------
+
+def test_deleting_a_source_takes_its_quoted_text_out_of_issues_summaries_and_cached_answers(env):
+    store, uploads, digests = env
+    for source_id, pages in TWO_MEDIANS:
+        add_source(store, source_id, "notes", pages)
+    conflict = lambda context: {"verdict": "conflict", "quotes": ["middle value of the sorted data", "most frequent value in the data"]}
+    builder(env, kg_conflict_check=conflict)[0].build(COURSE)
+    (issue,) = kgraph.graph(store, COURSE)["issues"]
+    assert "most frequent value in the data" in issue["detail"] and store.one("SELECT COUNT(*) n FROM kg_merge_cache")["n"] >= 2
+    store.execute("INSERT INTO context_uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("gone", COURSE, "notes_b.txt", 5, "notes", 5, "ready", "complete", 1, 1, 0, "", "notes_b", "notes_b.txt", 1.0, 1.0))
+    assert uploads.delete(COURSE, "gone") is True
+    excerpts = {r["id"]: r["text"] for r in store.rows("SELECT id,text FROM source_pages")}
+    view = kgraph.public_view(kgraph.graph(store, COURSE), excerpts)
+    assert view["issues"] == [] and "most frequent" not in json.dumps(view)
+    (kept,) = store.rows("SELECT * FROM kg_issues")                             # updated, not deleted
+    assert kept["id"] == issue["id"] and kept["status"] == "resolved" and json.loads(kept["sources"]) == ["notes_a:1"]
+    assert kept["detail"] == "A contradiction issue was closed because material it cited was removed."
+    stored = json.dumps(store.rows("SELECT * FROM kg_nodes") + store.rows("SELECT * FROM kg_issues") + store.rows("SELECT * FROM kg_merge_cache"))
+    assert "most frequent value" not in stored and "notes_b:1" not in json.dumps(store.rows("SELECT * FROM kg_merge_cache"))
+    median = by_label(kgraph.graph(store, COURSE))["Median"]
+    assert (median["status"], median["sources"], median["body"]) == ("active", ["notes_a:1"], {})
+    # The next build words the summary again from what remains and has nothing to disagree about.
+    done = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer(), "kg_conflict_check": conflict}), digests).build(COURSE)
+    g = kgraph.graph(store, COURSE)
+    assert done["status"] == "complete" and g["issues"] == []
+    assert by_label(g)["Median"]["body"] == {"summary": "The median is the middle value of the sorted data."}
+
+
+def test_hide_pages_leaves_out_what_rests_only_on_the_hidden_pages_and_writes_nothing(env):
+    store = env[0]
+    for source_id, pages in TWO_MEDIANS:
+        add_source(store, source_id, "notes", pages)
+    add_source(store, "notes_c", "notes", [{"text": "The mode is the most frequent value.", "topics": ["skill|Mode", "skill|Spread"]}])
+
+    def claims(node):
+        if node["label"] == "Spread":
+            node["requires"] = ["Mode"]
+
+    conflict = lambda context: {"verdict": "conflict", "quotes": ["middle value of the sorted data", "most frequent value in the data"]}
+    builder(env, kg_consolidate=proposer(claims), kg_conflict_check=conflict)[0].build(COURSE)
+    g = kgraph.graph(store, COURSE)
+    before = json.dumps(g, sort_keys=True)
+    assert sorted(by_label(g)) == ["Median", "Mode", "Spread"] and len(g["edges"]) == 1 and len(g["issues"]) == 1
+    assert kgraph.hide_pages(g, []) is g
+    one = kgraph.hide_pages(g, ["notes_b:1"])                                   # one of the two sources of Median
+    assert by_label(one)["Median"]["sources"] == ["notes_a:1"] and by_label(one)["Median"]["body"] == {} and one["issues"] == []
+    assert sorted(by_label(one)) == ["Median", "Mode", "Spread"] and len(one["edges"]) == 1
+    both = kgraph.hide_pages(g, ["notes_c:1", "notes_b:1"])                     # everything Mode and Spread rest on
+    assert sorted(by_label(both)) == ["Median"] and both["edges"] == []
+    assert "most frequent" not in json.dumps(both)
+    assert json.dumps(g, sort_keys=True) == before and json.dumps(kgraph.graph(store, COURSE), sort_keys=True) == before      # pure
+    # A seed node is never hidden, whatever pages it cites.
+    seeded = dict(g, nodes={**g["nodes"], "seed.a": {"id": "seed.a", "origin": "seed", "sources": ["notes_c:1"], "body": {"summary": "kept"}, "kind": "skill"}})
+    assert kgraph.hide_pages(seeded, ["notes_c:1"])["nodes"]["seed.a"]["body"] == {"summary": "kept"}
