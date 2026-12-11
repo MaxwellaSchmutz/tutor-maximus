@@ -1,68 +1,63 @@
-# Reliability: what has been checked and what has not
+# Reliability
 
-This page separates two things that are easy to run together: checks that the software does what its rules say, and evidence that the rules help anyone learn. The first exists. The second does not.
+The software has been checked against its own rules. Whether those rules help anyone learn has not been measured.
 
-## What has been validated
+## Validated
 
-- **Deterministic tests with a fake model.** The tracked tests in `tests/` run both applications against `tutor.demo_provider.DemoProvider`, a scripted stand-in for the model. They show what the application does with a given grade. They say nothing about whether a real grade would be right. At this revision (2026-12-11) the full offline suite on the owner's checkout gave 805 passed, 13 skipped and 0 failed; the 465 tracked tests all passed with none skipped.
-- **Simulated time.** Every delay in a test or in the demo is produced by moving a patched clock. No rule about retention or review intervals has been observed over a real day.
-- **A scripted walkthrough.** `scripts/demo.py --scenario all` drives both applications through their HTTP routes in five scenarios and asserts each end state: 93 scenario assertions and 4 isolation checks. The learner in it is the script.
-- **One live provider check.** `tests/live_vision_model.py` (tracked; run by hand with the real key, never collected by pytest) made one call with a synthetic image and `deepseek-v4-pro` accepted it. That is the only live-model result relied on here.
-- **A browser check of the chat controls.** `tests/browser_core_ui.py` (not collected by pytest, not tracked) drives the tools menu, both dialogs, the hint toggle, the exam form, the starting-point check and draft adoption in headless Chrome with the fake model.
+- **Tests with a fake model.** Full offline suite on 2026-12-11: 805 passed, 13 skipped, 0 failed. The 465 tests in this repository all passed; the rest, including the 13 skipped, are local tests that need private files.
+- **Scripted demo.** `scripts/demo.py --scenario all` drives both apps through five scenarios: 93 assertions and 4 isolation checks.
+- **One live call.** `tests/live_vision_model.py` confirmed `deepseek-v4-pro` accepts an image.
 
-## What is hypothetical
+All delays in tests and the demo are simulated by moving a patched clock.
 
-- **Learning outcomes.** Nothing here measures whether a learner improved, retained anything, or did better on an exam. No such claim is made.
-- **Calibration.** The estimates are uncalibrated. No prediction of the model has been scored on real work. `scripts/eval_predictions.py` will score a database, and it prints `insufficient_data` below 20 scored predictions. The count it uses includes per-dimension rows as well as whole-attempt rows, so 20 is not 20 attempts.
-- **Grading quality.** Most grades come from one model call, some from two. They are stored as provisional observations (`ai_single`, `ai_double`). No sample has been compared with human grading. The only verdicts the code can stand behind are the deterministic ones: the Python parser, the syntax-tree vetoes, and the rule that a quoted verdict must quote the learner's actual text.
-- **The new prompts on the live model.** The dimension clauses, the Python drill and hint prompts and the two graph prompts have not been run against the live model in this work. Earlier live results in other documents were obtained on a different model and are historical.
-- **More than one learner.** The product is single-learner. Every observation carries the constant learner id `owner`.
-- **Graph quality at scale.** Graph building was tested on small synthetic files. Its time and accuracy on the full Math 290 material are unmeasured.
+## Not validated
 
-## Twelve failure categories
+- **Learning outcomes.** Nothing measures whether a learner improved or retained anything.
+- **Calibration.** No prediction has been scored on real work.
+- **Grading quality.** Most grades are one model call. None has been compared with human grading.
+- **Prompts on the live model.** The grading, drill, hint and graph prompts were exercised with the fake model only.
+- **Graph quality at scale.** Graph building was tested on small synthetic files.
+- **More than one learner.** Every observation carries the learner id `owner`.
 
-Each cell names the test that covers the behaviour, or says that nothing does. Test files are under `tests/`. "Demo A" to "Demo E" are scenarios of `scripts/demo.py`, asserted again in `test_demo.py`.
+## Failure categories and their tests
 
-| | Category | Proof tutor (Math 290 and uploaded courses) | Python tutor |
-|---|---|---|---|
-| a | Idea right, syntax wrong | Not applicable: no code is graded. See b. | Covered. The parser decides the syntax gap whatever the model claims, and a drill answered without its construct is not a counted success. `test_asia_tutor.py::test_sound_plan_with_a_broken_def_header_is_a_syntax_gap_whatever_the_model_claims`, `::test_a_syntax_drill_answered_without_its_construct_is_not_a_counted_success`, `::test_recursion_written_with_map_on_the_built_in_task_is_not_turned_into_a_gap`; Demo B. |
-| b | Reasoning right, written form incomplete | Covered in the goal loop, which is opened from the earlier workspace (`/?classic=1`). A notation-only gap gives status `developing`, no prerequisite probe, and feedback that names the missing part from the grader's dimension verdict in the course rubric's words; the grader's free-text reason is not passed on. `test_math_evidence.py::test_notation_only_gap_is_developing_without_a_probe`, `::test_a_hint_after_a_written_only_gap_is_offered_and_is_about_the_missing_step`; Demo A. In the default chat the same answer is recorded with its dimension verdicts and a tentative finding, and the reply and follow-up are the model's: `::test_chat_records_sound_reasoning_with_a_missing_written_step_but_leaves_the_follow_up_to_the_tutor`. Depends on the grader returning per-dimension verdicts with literal quotes; without them the older behaviour applies (`test_grader_without_dimensions_keeps_the_old_behaviour`). | Same mechanism as a: the plan is the conceptual channel and syntax is the notation channel. `test_selector_explain.py::test_rule_2_conceptual_success_with_notation_gap_drills_the_notation_skill_with_the_construct_tag`. |
-| c | Ambiguous evidence | Covered. An uncertain grade is `unknown`, weighs nothing and opens no hypothesis; an unverifiable quote drops the verdict. `test_math_evidence.py::test_uncertain_verdict_is_unknown_weight_zero_and_no_hypothesis`, `::test_dimension_verdicts_are_kept_only_when_they_can_be_checked`, `::test_pending_legacy_rubric_writes_no_evidence_and_no_gap`. | Covered. `test_asia_tutor.py::test_a_quote_that_is_not_in_the_answer_downgrades_that_factor_instead_of_failing_the_request`, `::test_no_python_leaves_syntax_and_the_code_only_skills_unassessed`. |
-| d | Helped work counted as mastery | Covered. Assisted, guided and homework work weighs nothing, and work later identified as copied or as homework, or whose task family was retired in the classic workspace, stops counting. `test_math_evidence.py::test_assisted_chat_episode_is_recorded_with_weight_zero_and_a_tentative_finding`, `::test_homework_goal_attempt_is_recorded_with_weight_zero`, `::test_independent_chat_answer_later_identified_as_copied_stops_counting`, `::test_homework_identified_in_a_topic_session_stops_its_recorded_work_counting`, `::test_retiring_a_task_family_withdraws_its_mirrored_evidence_like_a_fresh_backfill_would`. The opposite error, counting only successes, is covered by `::test_unaided_wrong_first_answer_on_a_new_task_is_a_counted_gap` and `::test_mostly_failed_unaided_chat_work_cannot_read_as_ready`; `test_core_api.py::test_a_helped_success_in_the_goal_loop_makes_the_next_recommendation_an_independent_check`; Demo A. | Covered. `test_asia_tutor.py::test_a_ticked_help_box_changes_no_estimate_and_asks_for_an_unaided_check_on_the_same_skill`, `::test_a_server_recorded_hint_makes_the_turn_assisted_whatever_the_checkbox_says`, `::test_homework_mode_is_recorded_and_never_counted`. Whether help outside the application was used is self-reported. |
-| e | Repeated submissions | Covered. The task family is the question's own fingerprint, so a resubmission is one family whatever the generator labelled it. `test_math_evidence.py::test_replaying_an_attempt_leaves_one_row_and_a_dispute_voids_it`, `::test_the_task_family_is_the_questions_own_fingerprint_not_the_generators_label`; `test_ledger.py::test_record_is_idempotent_on_obs_id`; `test_learner_model.py::test_second_observation_in_a_family_is_a_repeat`. | Covered. `test_asia_tutor.py::test_replaying_a_turn_is_refused_and_a_resubmitted_answer_is_never_counted`; Demo B. |
-| f | Prerequisite misdiagnosis | Covered in the goal loop. A suspected cause stays tentative until a focused check on the same dimension fails. `test_math_evidence.py::test_failed_probe_on_the_same_dimension_supports_the_hypothesis`, `::test_passed_probe_does_not_support_the_hypothesis`, `::test_two_passing_probe_families_after_a_suspected_gap_create_no_plan`, `::test_two_recognition_probe_misses_confirm_a_suspicion_raised_by_a_graded_proof`. | Selector rule only. `test_selector_explain.py::test_rule_4_does_not_probe_a_prerequisite_for_a_notation_only_gap_or_through_an_unsupported_edge`. No end-to-end test in the Python tutor reaches rule 4. |
-| g | Contradictory extraction from materials | Covered for uploaded courses. `test_kg_extract.py::test_contradictory_definitions_open_a_contradiction_issue_and_both_pages_stay_citable`, `::test_conflict_check_fails_closed_when_the_model_is_unavailable`, `::test_a_prerequisite_claim_without_a_page_reference_is_unsupported_and_not_followed`; Demo C. A contradiction between differently worded labels is not detected. | Not applicable: the six skills are seeded and the Python tutor has no upload path. |
-| h | Uncertainty on sparse evidence | Covered. `test_learner_model.py::test_zero_observations_is_the_uniform_prior`; `test_selector_explain.py::test_range_text_never_gives_a_point_value_on_thin_evidence`; `test_core_api.py::test_goal_report_adds_an_evidence_line_and_confidence_without_changing_levels`. | Covered. `test_asia_tutor.py::test_a_fresh_database_shows_not_enough_evidence_for_every_skill_and_one_observation_is_thin`. |
-| i | Recovery after interruption | Covered. `test_core_api.py::test_restart_mid_diagnostic_gives_retry_and_loses_no_work`, `::test_prepare_job_names_the_stage_that_failed_and_a_retry_resumes`; `test_kg_extract.py::test_source_maps_interrupted_by_a_restart_are_queued_again_on_startup`, `::test_operator_tools_do_not_run_the_servers_crash_recovery_or_map_other_courses`; `test_math_evidence.py::test_a_day_away_from_an_open_question_is_not_charged_to_the_work_budget`; Demo D. | Covered. `test_asia_tutor.py::test_a_new_client_on_the_same_database_resumes_the_same_turn_prompt_and_server_draft`; Demo D. Rows stay readable by the previous release: `::test_rows_with_a_drill_between_entrance_tasks_stay_readable_by_the_older_release`, `::test_a_row_left_pending_by_a_provider_failure_stays_readable_by_the_older_release` (against a copy of that release's read rule, not the release itself). |
-| j | Delayed assessment | Covered with simulated time only. `test_learner_model.py::test_review_interval_expands_and_caps`, `::test_failed_delayed_check_halves_the_interval`, `::test_a_first_success_after_a_gap_is_not_a_delayed_check_because_nothing_had_been_retained`, `::test_a_delayed_success_before_the_due_date_counts_for_retention_but_does_not_stretch_the_schedule`; `test_core_api.py::test_a_goal_loop_review_overtaken_by_later_checks_in_the_ledger_is_no_longer_due`, `::test_the_start_review_control_opens_an_unaided_problem_with_or_without_an_open_one`; `test_math_evidence.py::test_failed_delayed_review_halves_the_interval`; `test_core_api.py::test_a_passed_delayed_review_doubles_the_next_interval`; Demo D. | Covered with simulated time only. `test_asia_tutor.py::test_after_a_simulated_day_the_selection_is_a_delayed_review_and_retention_follows_the_result`; Demo D. |
-| k | Provider failure | Covered. `test_ai_adapter.py::test_provider_failure_is_unavailable_logged_once_and_not_retried`; `test_math_evidence.py::test_auxiliary_check_failure_is_recorded_and_the_reply_still_arrives`; `test_core_api.py::test_prepare_job_names_the_stage_that_failed_and_a_retry_resumes`. A process death in the middle of a chat model call is covered by `test_restart_mid_diagnostic_gives_retry_and_loses_no_work`. | Covered. `test_asia_tutor.py::test_a_failed_review_saves_nothing_but_the_draft`, `::test_a_failed_practice_keeps_the_graded_turn_and_the_retry_does_not_grade_again`; Demo B. |
-| l | Private-record isolation | Covered. `test_isolation.py::test_the_two_apps_write_disjoint_files_and_neither_sees_the_others_text`, `::test_a_math290_chat_started_in_a_hermetic_run_imports_no_supplied_history`; `test_kg_extract.py::test_key_learner_work_and_set_aside_text_never_reach_the_model_or_the_public_view`, `::test_deleting_a_source_takes_its_quoted_text_out_of_issues_summaries_and_cached_answers`, `::test_ingest_script_refuses_to_add_a_second_copy_of_a_file_under_another_type`; `test_core_api.py::test_explain_payload_answers_the_four_questions_without_quoting_the_learner`, `::test_material_set_aside_after_a_build_is_not_shown_assessed_or_named_to_the_model`. | Covered. `test_isolation.py::test_importing_asia_tutor_never_creates_or_touches_the_real_database`; `test_ledger.py::test_two_files_never_share_observations`; `test_asia_tutor.py::test_exam_practice_shows_nothing_derived_from_the_withheld_turn`, `::test_cross_site_posts_are_refused_and_the_local_app_serves_loopback_names_only`; the demo's isolation checks. |
+| Category | Tested in |
+|---|---|
+| Idea right, syntax wrong | `test_asia_tutor.py`, demo B |
+| Reasoning right, written form incomplete | `test_math_evidence.py`, demo A |
+| Ambiguous evidence | `test_math_evidence.py`, `test_asia_tutor.py` |
+| Helped work counted as mastery | `test_math_evidence.py`, `test_asia_tutor.py`, demo A |
+| Repeated submissions | `test_ledger.py`, `test_learner_model.py`, demo B |
+| Prerequisite misdiagnosis | `test_math_evidence.py`, `test_selector_explain.py` |
+| Contradictory extraction | `test_kg_extract.py`, demo C |
+| Uncertainty on sparse evidence | `test_learner_model.py`, `test_selector_explain.py` |
+| Recovery after interruption | `test_core_api.py`, `test_asia_tutor.py`, demo D |
+| Delayed assessment | `test_learner_model.py`, `test_core_api.py`, demo D |
+| Provider failure | `test_ai_adapter.py`, `test_asia_tutor.py` |
+| Private-record isolation | `test_isolation.py`, `test_kg_extract.py` |
 
-## Known limits of the evidence rules
+## Known limits
 
-- **A counted chat gap rests on one model grade.** A first answer given unaided on a task verified as new now counts whether it was right or wrong, so a starting-point check can find a gap. A success needs a second, independent review; a gap is recorded from the tutoring reply's own grade (`ai_single`). A wrong grade can therefore lower an estimate until the next unaided result. For chat episodes answered before this rule the unaided fact was not saved; a backfill approximates it from the stored row (task verified as new, not homework, no help before the answer).
-- **Readiness looks at recent outcomes, not at the mean.** `readiness-1` needs two counted successes in two task families, the latest outcome a success and no two reversals among the last six. Eight gaps followed by two successes therefore read `ready_to_advance` at a mean of 0.25. The explanation shows the range beside the label, and the label is advisory.
-- **A chat answer is in the ledger only when it was matched to a course requirement.** Unmatched answers and all revisions add no row.
-- **One gap among successes blocks readiness for a while.** With at least four counted outcomes, two reversals in the last six make the stability label `inconsistent`. Success, success, gap, success is two reversals.
-- **Help outside the application is invisible.** In the Python tutor the learner ticks a box; in the proof tutor a learner can say work was copied. Nothing detects it otherwise.
-- **The isolation test can fail falsely.** `test_isolation.py` and the demo compare the size and modification time of the real data files before and after. Using the real tutor during a run changes them.
-- **Some local tests need private files and are skipped by default.** Tests that read the owner's chat export or course library (thirteen on the owner's checkout, none of them in the repository) run only with `TUTOR_REAL_DATA_TESTS=1`. A default run points the supplied-history folder at an empty scratch path, so it no longer copies that export into pytest's temporary databases.
-- **The readiness rule exists twice.** `learner_model.readiness` and `selector.ready` implement the same clauses. A test compares them on every short history; a change to one must be made in both.
-- **Unparseable Python cannot be vetoed.** When the submitted code does not parse, the syntax-tree checks cannot run, so a model verdict on another factor quoted from that code is kept as an AI grade.
-- **The recursion check errs toward the grader.** A function that refers to its own name in any way, or calls a same-named method on another object, is treated as possibly recursive, so the required-recursion veto fires only on code with no reference to itself. A function that merely mentions its own name passes the check and is left to the model's grade.
-- **A syntax drill is checked for its construct only where the tree can show it.** `def` headers and block colons are checked. Bracket, string and other drills are still decided by parsing alone, and on ordinary turns any text that parses is a syntax success.
-- **Exam practice delays the response to its own result.** The exercise after an exam turn is chosen without that turn, so a syntax gap found there starts no immediate drill.
-- **A rollback of the Python tutor is tested against a copy of the older read rule.** The tracked tests cannot import the older release. It was also run once by hand against the file on `main`, which answered `/state` on every row this release writes, including a row left pending by a provider failure. After such a rollback the older release still picks entrance tasks by row count, so a drill interleaved before the fourth row makes it skip or repeat one.
-- **The chat page's changed controls were not run in a browser.** "End the check", "Discard saved request", the 24-hour limit on adopting a closed tab's saved request and the new "Start review" wording were checked for syntax and through the server routes they call, not in Chrome.
-- **A course prepared before the course map existed keeps its old skill map.** The graph is built, but its skills are not mapped onto the earlier ones, so that course gets no graph-based goals until someone maps them.
-- **The Python tutor's host check applies to the local default only.** Started with `python asia_tutor.py` it serves loopback names. In the deployment the proxy's site name and password are the protection; the application then checks only that a POST comes from its own origin.
+- A counted chat gap rests on a single model grade.
+- `readiness-1` reads recent outcomes, not the mean: eight gaps then two successes in two task families reads `ready_to_advance`.
+- One gap among successes (success, success, gap, success) reads `inconsistent` and blocks readiness for a while.
+- A chat answer reaches the ledger only when matched to a course requirement, and only its first answer.
+- Help outside the app is invisible unless the learner says so.
+- The enforced handling of a notation-only gap lives in the goal loop (`/?classic=1`). In default chat the follow-up is written by the model.
+- Practice is not recommended for a course until every unblocked skill has one counted observation (35 on Math 290).
+- On ordinary Python turns any code that parses counts as a syntax success. Only `def` header and block-colon drills check for the construct.
+- Only the first 8 graph skills are sent to the practice-writing call per prepare run.
+- A graph built from uploads is machine-made and unreviewed.
+- The Python tutor has no upload path.
+- "Start review" asks for an unaided problem, but the model writes it and is not forced onto the due skill.
+- The readiness rule is implemented in both `learner_model.readiness` and `selector.ready`; a test keeps them in agreement.
 
-## Checking for yourself
+## Check it yourself
 
 ```sh
-python -m pytest tests -q                       # tests/conftest.py isolates every path first
-python scripts/demo.py --scenario all           # exit code 1 if any assertion fails
-python scripts/eval_predictions.py data/workspace.sqlite3 --course math290    # read-only, aggregates only
+python -m pytest tests -q
+python scripts/demo.py --scenario all
+python scripts/eval_predictions.py data/workspace.sqlite3 --course math290
 ```
 
-The first two need no API key and no network. The third opens the named database read-only and prints one JSON object; expect `insufficient_data: true` until there are at least 20 scored predictions.
+The third opens the database read-only and prints `insufficient_data` until 20 predictions have been scored.
