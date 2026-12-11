@@ -269,7 +269,7 @@ def test_a_fresh_database_shows_not_enough_evidence_for_every_skill_and_one_obse
 
 def test_the_page_shows_ranges_and_keeps_relative_urls(ai):
     html = client().get("/").text
-    assert "Observed independent success (self-reported assistance, AI-graded)" in html
+    assert "Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints)" in html
     assert "% estimated success" not in html and "v.range_text" in html and "s.entrance" in html and "s.turn<4" not in html
     for name in ("state", "answer", "draft", "hint", "practice"):
         assert f"'{name}'" in html and f"'/{name}'" not in html          # Caddy strips the /asia/ prefix: URLs stay relative

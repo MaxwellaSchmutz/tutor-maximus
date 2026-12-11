@@ -81,7 +81,7 @@ def proposer(extra=None):
 def builder(env, **script):
     store, _, digests = env
     ai = DemoProvider({"kg_consolidate": proposer(), **script})
-    return KnowledgeBuilder(store, ai, digests), ai
+    return KnowledgeBuilder(store, ai), ai
 
 
 def by_label(g):
@@ -150,7 +150,7 @@ def test_conflict_check_fails_closed_when_the_model_is_unavailable(env):
     for source_id, pages in TWO_MEDIANS:
         add_source(store, source_id, "notes", pages)
     ai = DemoProvider({"kg_consolidate": proposer()}, fail={"kg_conflict_check"})
-    done = KnowledgeBuilder(store, ai, digests).build(COURSE)
+    done = KnowledgeBuilder(store, ai).build(COURSE)
     assert done["status"] == "complete" and done["issues"] == {"uncertain_extraction": 1}
     (issue,) = kgraph.graph(store, COURSE)["issues"]
     assert issue["kind"] == "uncertain_extraction" and sorted(issue["sources"]) == ["notes_a:1", "notes_b:1"]
@@ -341,7 +341,7 @@ def test_a_rebuild_keeps_node_ids_and_ledger_rows(env):
     observe(store, before["Mean"])
     rows = store.rows("SELECT * FROM lm_observations")
     add_source(store, "notes", "notes", [{"text": "The mean again, and the mode.", "topics": ["skill|mean", "concept|Mode"]}])
-    second = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer()}), env[2]).build(COURSE)  # a model that reuses no id
+    second = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer()})).build(COURSE)  # a model that reuses no id
     assert second["status"] == "complete" and second["build_id"] != first["build_id"]
     assert (second["added"], second["changed"], second["retired"]) == (1, 1, 0)
     after = by_label(kgraph.graph(store, COURSE))
@@ -367,7 +367,7 @@ def test_an_unchanged_fingerprint_makes_no_model_call(env):
     assert again == {"build_id": first["build_id"], "status": "unchanged", "added": 0, "changed": 0, "retired": 0,
                      "kept": [], "issues": {"contradiction": 1}}
     silent = DemoProvider(fail={"*"})  # any call would raise
-    assert KnowledgeBuilder(store, silent, env[2]).build(COURSE)["status"] == "unchanged"
+    assert KnowledgeBuilder(store, silent).build(COURSE)["status"] == "unchanged"
     assert len(ai.calls) == calls and silent.calls == []
     assert snapshot == {t: store.rows(f"SELECT * FROM {t} ORDER BY 1,2,3") for t in snapshot}
 
@@ -381,7 +381,7 @@ def test_changed_material_rebuilds_but_cached_batches_are_not_sent_again(env):
     add_source(store, "notes", "notes", [{"text": "Mode.", "topics": ["concept|Mode"]}])
     assert build.fingerprint(COURSE) != old
     fresh = DemoProvider({"kg_consolidate": proposer()})
-    assert KnowledgeBuilder(store, fresh, env[2]).build(COURSE)["status"] == "complete"
+    assert KnowledgeBuilder(store, fresh).build(COURSE)["status"] == "complete"
     assert [[u["page_id"] for u in context["units"]] for _, context in fresh.calls] == [["notes:1"]]
     assert sorted(by_label(kgraph.graph(store, COURSE))) == ["Mean", "Mode"]
 
@@ -403,9 +403,9 @@ def test_a_malformed_consolidation_is_not_stored_and_can_be_retried(env):
     add_source(store, "book", "book", [{"text": "Mean.", "topics": ["concept|Mean"]}])
     from tutor.ai import AIUnavailable
     with pytest.raises(AIUnavailable):
-        KnowledgeBuilder(store, DemoProvider({"kg_consolidate": {"nodes": "none"}}), env[2]).build(COURSE)
+        KnowledgeBuilder(store, DemoProvider({"kg_consolidate": {"nodes": "none"}})).build(COURSE)
     with pytest.raises(AIUnavailable):
-        KnowledgeBuilder(store, DemoProvider(fail={"kg_consolidate"}), env[2]).build(COURSE)
+        KnowledgeBuilder(store, DemoProvider(fail={"kg_consolidate"})).build(COURSE)
     assert store.rows("SELECT * FROM kg_builds") == [] and store.rows("SELECT * FROM kg_nodes") == []
     assert builder(env)[0].build(COURSE)["added"] == 1
 
@@ -450,7 +450,7 @@ def test_a_deleted_source_retires_its_nodes_and_does_not_delete_them(env):
     assert sorted(by_label(g)) == ["Mean", "Sample"] and g["edges"] == []
     assert by_label(kgraph.graph(store, COURSE, include_retired=True))["Mode"]["status"] == "retired"
     # The next build reads the remaining material only; the retired row is still there afterwards.
-    done = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer(claims)}), env[2]).build(COURSE)
+    done = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer(claims)})).build(COURSE)
     assert done["status"] == "complete" and done["added"] == 0
     after = {r["id"]: r["status"] for r in store.rows("SELECT id,status FROM kg_nodes")}
     assert after == {ids["Mode"]: "retired", ids["Mean"]: "active", ids["Sample"]: "active"}
@@ -832,7 +832,7 @@ def test_deleting_a_source_takes_its_quoted_text_out_of_issues_summaries_and_cac
     median = by_label(kgraph.graph(store, COURSE))["Median"]
     assert (median["status"], median["sources"], median["body"]) == ("active", ["notes_a:1"], {})
     # The next build words the summary again from what remains and has nothing to disagree about.
-    done = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer(), "kg_conflict_check": conflict}), digests).build(COURSE)
+    done = KnowledgeBuilder(store, DemoProvider({"kg_consolidate": proposer(), "kg_conflict_check": conflict})).build(COURSE)
     g = kgraph.graph(store, COURSE)
     assert done["status"] == "complete" and g["issues"] == []
     assert by_label(g)["Median"]["body"] == {"summary": "The median is the middle value of the sorted data."}

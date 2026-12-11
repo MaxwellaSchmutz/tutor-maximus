@@ -152,7 +152,7 @@ def run(data, course_id, folder, roles=None, ai=None, title=None, timeout=3600.0
             report['build'] = {'status': 'not_run', 'reason': 'Source mapping did not finish in time. Run again to resume.'}
             return report
         try:
-            report['build'] = KnowledgeBuilder(store, pro, digests).build(course_id)
+            report['build'] = KnowledgeBuilder(store, pro).build(course_id)
         except AIUnavailable as exc:
             report['build'] = {'status': 'not_run', 'reason': str(exc)}
         return report

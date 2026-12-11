@@ -139,8 +139,8 @@ def retire_for_pages(c, course_id, page_ids, now=None):
 
 
 class KnowledgeBuilder:
-    def __init__(self, store, ai, digests=None):
-        self.store, self.ai, self.digests = store, ai, digests
+    def __init__(self, store, ai):
+        self.store, self.ai = store, ai
 
     # --- inputs --------------------------------------------------------------
 

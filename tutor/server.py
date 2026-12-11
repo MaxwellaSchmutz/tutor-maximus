@@ -127,7 +127,7 @@ def create_app(root=None, ai_override=None):
                 stages.append({'name': name, 'status': 'done', **{k: state[k] for k in ('ready', 'partial', 'failed', 'total')}})
                 name = 'knowledge_graph'
                 store.finish_job(job_id, 'running', {'message': 'Building the course map…', 'stage': name})
-                built = KnowledgeBuilder(store, conversation.pro, source_digests).build(course_id, job_id)
+                built = KnowledgeBuilder(store, conversation.pro).build(course_id, job_id)
                 stages.append({'name': name, 'status': built['status'], **{k: built[k] for k in ('added', 'changed', 'retired', 'issues')}})
                 name = 'validate'
                 store.finish_job(job_id, 'running', {'message': 'Checking the course map…', 'stage': name})
