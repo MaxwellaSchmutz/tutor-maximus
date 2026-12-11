@@ -41,6 +41,15 @@ def single_valued_idea():
 def asks_function_classification(prompt):
     return bool(re.search(r'\b(?:whether|if|is|are|define[sd]?|represent[sd]?)\b[^.?!]{0,80}\bfunctions?\b',prompt,re.I))
 DAY=86400
+# The work budget counts time on an open question. A stretch this long with no event is an absence (the learner closed
+# the page, or came back the next day), not work, so it is not charged to the budget.
+AWAY_SECONDS=1800
+
+def worked(lp,now,paused=False):
+    """Seconds of the open interval that count toward the work budget."""
+    if not lp.get('active_since') or paused:return 0
+    gap=max(0,now-lp['active_since'])
+    return 0 if gap>AWAY_SECONDS else gap
 APPROACHES={'definition_example','contrast','worked_fragment','diagram_description','concrete_instance','quantifier_map'}
 
 def method_cue(prompt):
@@ -241,8 +250,7 @@ class GoalLoop:
             raise HTTPException(422,'Confidence must be a number from 0 to 1, reported before feedback.')
         if value is not None and kind!='answer':raise HTTPException(422,'Report confidence with the original response.')
         if kind in ('answer','message','hint','solution','pause','end','challenge','seen'):
-            if lp.get('active_since') and not s['paused']:
-                lp['active_seconds']+=max(0,now-lp['active_since'])
+            lp['active_seconds']+=worked(lp,now,s['paused'])
             lp['active_since']=None if kind in ('answer','message','pause','end','challenge','seen') else now
         if kind=='resume':lp['active_since']=now
         if kind in ('hint','solution'):
@@ -257,6 +265,14 @@ class GoalLoop:
                 self.help(c,a,shown_q,'solution',6,{'shown':shown_q['solution']})
                 s['feedback']='Solution shown. Use a fresh problem for the next independent check.'
             else:
+                gap=lp.get('written_gap') or {}
+                if gap.get('question_id')==q['id'] and not gap.get('hinted'):
+                    # The response was sound and lacked a written step: the first hint is about that step, not the question's general hints.
+                    gap['hinted']=True;s['current_help']=True
+                    s['feedback']='Hint: keep every line of your reasoning. Add what the question needs for '+self.written_gap(c,a['course_id'],gap.get('dimensions') or [])+', before the first line that uses it.'
+                    self.help(c,a,q,'hint',1,{'shown':s['feedback']})
+                    self.practice(c,lp['goal_id'])
+                    return True,None
                 if s['hints']>=len(q['hints']):raise HTTPException(409,'Try the current step or request a separate explanation.')
                 if s['hints']>=3 and s['serious_attempts']<s['hints']-2:raise HTTPException(403,'Try the current step before taking a stronger structural hint.')
                 s['feedback']=q['hints'][s['hints']];s['hints']+=1;s['current_help']=True
@@ -651,8 +667,12 @@ For probe: give a focused question distinguishing the candidate causes, without 
         elif written:
             from .study import missing_part
             reason,ask=missing_part(q['prompt'])
-            s['feedback']=(('Preserved: “'+v['useful_quote']+'”. ') if v.get('useful_quote') else '')+reason+' '+ask
+            # Say which part is missing, from the grader's own dimension verdicts and in the course rubric's wording. The grader's
+            # free-text reason is not passed on, because it may contain the answer; missing_part only repeats the question's own request.
+            named=self.written_gap(c,a['course_id'],written)
+            s['feedback']=(('Preserved: “'+v['useful_quote']+'”. ') if v.get('useful_quote') else '')+'The reasoning is shown. What is missing is '+named+'. '+reason+' '+ask
             lp['focus']='Write the missing required step; the reasoning itself is shown.'
+            lp['written_gap']={'question_id':q['id'],'dimensions':written,'hinted':False}
             body['conclusion']=math_evidence.WRITTEN_ONLY
             self.save_model(c,gid,model,body,'developing')
             if self.exhausted(lp):
@@ -682,6 +702,11 @@ For probe: give a focused question distinguishing the candidate causes, without 
         lp['consequence']='Advance if the frozen exit is met; otherwise repair only the demonstrated gap or defer at the finite budget.'
         a['status']='preparing';s['replace_question']=True;s['current_help']=not lp['independent'];s['hints']=0
         self.practice(c,gid)
+
+    @staticmethod
+    def written_gap(c,course_id,dimensions):
+        guide=registry.profile(c,course_id)['dimension_guide']
+        return ' and '.join('%s (%s)'%(d,guide.get(d,d)) for d in dimensions)
 
     def save_model(self,c,gid,m,body,status):
         c.execute('UPDATE goal_model SET status=?,retention=?,body=?,updated=? WHERE goal_id=?',(status,m['retention'],dumps(body),time.time(),gid))
@@ -724,11 +749,17 @@ For probe: give a focused question distinguishing the candidate causes, without 
         result['goal_contract']={k:g[k] for k in ('id','target','section','difficulty','exit_condition','budget','exercises')}
         result['goal_contract']['requirements']=g.get('requirements',[])
         result['loop']['remaining_responses']=max(0,g['budget']['responses']-lp['responses'])
-        result['loop']['remaining_minutes']=max(0,round(g['budget']['minutes']-lp['active_seconds']/60,1))
+        # The same sum the next event will charge, so the figure shown cannot promise time the budget rule then refuses.
+        spent=lp['active_seconds']+(worked(lp,time.time(),a['state'].get('paused')) if a['status']=='active' else 0)
+        result['loop']['remaining_minutes']=max(0,round(g['budget']['minutes']-spent/60,1))
         result['color']={'unassessed':'unassessed','needs_work':'red','developing':'orange','deferred':'orange','ready':'yellow','retained':'green'}[self.store.one('SELECT status FROM goal_model WHERE goal_id=?',(g['id'],))['status']]
         if lp['independent'] and a['status'] not in ('closed','complete'):
             for field in ('plan','map','ideas','citations','repair','topic','topic_id','stage'):result.pop(field,None)
-            result['can_hint']=False;result['can_solution']=False
+            # No hint before the first unaided attempt is graded. After it, the same question may stay open for a missing
+            # written step, and the server then serves a hint; the control is offered exactly when it would be honoured.
+            gap=lp.get('written_gap') or {}
+            result['can_hint']=bool(a['state'].get('first_graded') and gap.get('question_id')==(self.study.current(a) or {}).get('id'))
+            result['can_solution']=False
             # The frozen contract is shown before starting, not as cues during the attempt.
             result['goal_contract']={'id':g['id'],'budget':g['budget']}
         else:

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tutor import conversation as conversation_module
-from tutor import demo_provider, goals290, kgraph, ledger, server
+from tutor import demo_provider, goals290, kgraph, learner_model, ledger, server
 from tutor.db import dumps
 from tutor.demo_provider import DemoProvider
 from tutor.goal_report import estimate_card
@@ -209,6 +209,43 @@ def prepare(client, course):
     return next(j for j in client.get("/api/jobs").json() if j["id"] == queued.json()["job_id"])
 
 
+ASIDE_CANARY = "Asidecanary"
+
+
+def test_material_set_aside_after_a_build_is_not_shown_assessed_or_named_to_the_model(boot):
+    ai = DemoProvider()
+    app, client = boot(ai)
+    store = app.state.store
+    course = client.post("/api/courses", json={"title": "Intro Statistics", "goal": "Describe a data set", "defer_prepare": True}).json()["id"]
+    upload(client, course, "week1.md", "The median is the middle value of the sorted sample.", "book")
+    upload(client, course, "private.txt", ASIDE_CANARY + " zebra quokka is a synthetic measure nobody should see.", "notes")
+    assert prepare(client, course)["status"] == "done"
+    base = f"/api/courses/{course}"
+    shown = lambda: json.dumps([client.get(f"{base}/{view}").json() for view in VIEWS])
+    assert ASIDE_CANARY.lower() in shown().lower()                              # it is in the map while it is included
+    nodes = store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE course_id=? AND status='active'", (course,))["n"]
+    private = next(u["id"] for u in client.get(f"{base}/context-uploads").json()["uploads"] if u["name"] == "private.txt")
+    aside = client.post(f"{base}/context-uploads/{private}/defer", json={"deferred": True})
+    assert aside.status_code == 200 and aside.json()["upload"]["deferred"] is True
+    # No rebuild has run: the rows are still stored, but nothing this app shows, assesses or sends carries the text.
+    assert store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE course_id=? AND status='active'", (course,))["n"] == nodes
+    assert ASIDE_CANARY.lower() not in shown().lower()
+    graph = client.get(f"{base}/knowledge-graph").json()
+    assert graph["nodes"] and all(n["pages"] for n in graph["nodes"]) and {p["source"] for n in graph["nodes"] for p in n["pages"]} == {"week1.md"}
+    before = len(ai.calls)
+    started = client.post(f"{base}/chat-session/diagnostic", json={"event_id": "check-1"})
+    assert started.status_code == 200, started.text
+    session = started.json()["session"]
+    row = app.state.conversation.row(session["id"])
+    assert ASIDE_CANARY.lower() not in (row["goal"] + json.dumps(row["state"]["diagnostic"]) + json.dumps(session)).lower()
+    assert ASIDE_CANARY.lower() not in json.dumps([c for _, c in ai.calls[before:]]).lower()
+    assert before < len(ai.calls)
+    # Taking it back in restores the view at once.
+    store.execute("UPDATE chat_sessions SET status='ended' WHERE id=?", (session["id"],))
+    assert client.post(f"{base}/context-uploads/{private}/defer", json={"deferred": False}).status_code == 200
+    assert ASIDE_CANARY.lower() in json.dumps(client.get(f"{base}/knowledge-graph").json()).lower()
+
+
 def test_prepare_job_on_a_two_file_course_yields_a_graph_skills_and_goals(boot):
     ai = DemoProvider()
     app, client = boot(ai)
@@ -271,6 +308,52 @@ def test_prepare_job_waits_for_source_maps_and_asks_for_a_retry_when_they_do_not
     job = prepare(client, course)
     assert job["status"] == "failed" and job["result"]["stage"] == "source_maps" and "Retry preparation" in job["result"]["message"]
     assert kgraph.graph(app.state.store, course)["nodes"] == {}
+
+
+def test_prepare_job_keeps_waiting_while_source_maps_make_progress(boot, monkeypatch):
+    app, client = boot()
+    course = new_course(client)
+    digests = app.state.source_digests
+    monkeypatch.setattr(server, "PREPARE_WAIT", 1.0)        # shorter than the whole mapping below, longer than any pause in it
+    monkeypatch.setattr(server, "PREPARE_POLL", 0.05)
+    real, polls = digests.status, []
+
+    def slow(course_id):
+        polls.append(time.monotonic())
+        state = real(course_id)
+        # thirty polls (about 1.5 s) on each of which another part has finished, as with a long textbook; then the real state
+        return dict(state, waiting=True, done_parts=len(polls), total_parts=30) if len(polls) <= 30 else state
+
+    monkeypatch.setattr(digests, "status", slow)
+    monkeypatch.setattr(digests, "enqueue_course", lambda course_id, retry=False, enqueue=digests.enqueue_course: dict(enqueue(course_id, retry=retry), waiting=True, done_parts=0))
+    job = prepare(client, course)
+    assert polls[-1] - polls[0] > 1.0                        # the old fixed budget would have failed the job at source_maps
+    assert job["status"] == "done" and [s["name"] for s in job["result"]["stages"]] == ["source_maps", "knowledge_graph", "validate", "practice"]
+
+
+def test_re_preparing_a_course_that_has_its_own_earlier_skills_adds_no_second_skill_set(boot):
+    ai = DemoProvider()
+    app, client = boot(ai)
+    store, course = app.state.store, new_course(client)
+    # A course prepared before the course map existed: two skills of its own, one of them already practised.
+    for position, (slug, status) in enumerate((("central_tendency", "unassessed"), ("spread", "yellow"))):
+        store.execute("INSERT INTO skills (id,course_id,label,description,prerequisites,position) VALUES (?,?,?,?,?,?)",
+                      (f"{course}.{slug}", course, slug.replace("_", " ").title(), "An earlier skill.", "[]", position))
+    earlier = store.rows("SELECT id,position FROM skills WHERE course_id=? ORDER BY id", (course,))
+    path = client.get(f"/api/courses/{course}/learning-path").json()
+    assert path["goals"] == [] and [t["id"].split(".", 1)[1] for t in path["topics"]] == ["central_tendency", "spread"]
+    job = prepare(client, course)
+    assert job["status"] == "done" and job["result"]["skills_from"] == "course_preparation"
+    assert kgraph.graph(store, course)["nodes"]                                 # the map was still built
+    after = client.get(f"/api/courses/{course}/learning-path").json()
+    assert after["goals"] == []                                               # the workspace stays on the topic flow
+    assert {"central_tendency", "spread"} <= {t["id"].split(".", 1)[1] for t in after["topics"]}
+    assert store.one("SELECT COUNT(*) AS n FROM performance_goals WHERE course_id=?", (course,))["n"] == 0
+    kept = {r["id"]: r["position"] for r in store.rows("SELECT id,position FROM skills WHERE course_id=?", (course,))}
+    assert all(kept[r["id"]] == r["position"] for r in earlier)
+    assert not [i for i in kept if i.split(".", 1)[1].startswith("kg_")]
+    sent = [c for p, c in ai.calls if p == "course_preparation"][-1]
+    assert "required_skills" not in sent and {e["id"] for e in sent["existing_skills"]} == {r["id"] for r in earlier}
 
 
 def test_a_seeded_course_keeps_its_reviewed_map_when_practice_is_prepared(boot):
@@ -363,13 +446,104 @@ def test_diagnostic_answers_add_evidence_for_the_chosen_skills_and_never_set_a_g
     # Evidence only: ledger rows for the chosen skills, and no goal status moved.
     rows = {o.skill_id: o for o in ledger.observations(store, "math290", dimension="overall")}
     assert set(rows) == {planned[0], planned[1], planned[3], planned[4]}       # an uncertain answer is not mapped to a skill
+    # The wrong answer was just as unaided, on a question just as new, as the right ones: it is independent evidence of a gap.
+    # (Before, only right answers were counted, so a check could raise an estimate and never find a gap.)
     assert [(rows[i].outcome, rows[i].condition, rows[i].source) for i in (planned[0], planned[1])] == [
-        ("success", "independent_unfamiliar", "chat_episode"), ("gap", "independent_repeat", "chat_episode")]
+        ("success", "independent_unfamiliar", "chat_episode"), ("gap", "independent_unfamiliar", "chat_episode")]
+    estimates = learner_model.estimate_all(ledger.observations(store, "math290", dimension="overall"), time.time())
+    missed = estimates[(planned[1], "overall")]
+    assert (missed["n_effective"], missed["gaps"], missed["successes"], missed["tallies"]["repeat_gap"]) == (1, 1, 0, 0)
+    assert learner_model.readiness(missed)["state"] == "not_ready"
+    assert [r["unaided"] for r in store.rows("SELECT u.unaided FROM chat_episode_unaided u JOIN chat_episodes e ON e.id=u.episode_id "
+                                              "WHERE e.session_id=? ORDER BY e.created,e.rowid", (sid,))] == [1, 1, 1, 1, 1]
     assert statuses(store) == before
     assert view["why"]["applies_to"] == "next_recommendation" and view["why"]["rule"] in ("diagnostic", "practice", "delayed_review")
     # A new daily goal after the check is an ordinary goal again.
     say(client, sid, "Today's goal is to study composition of functions", "new-goal")
     assert app.state.conversation.row(sid)["state"]["diagnostic"]["closed"] is True
+
+
+def issues(problem, practice_type="guided", assistance="none", lead="", **changes):
+    """A scripted reply in which the tutor writes a new problem."""
+    def reply(context):
+        body = demo_provider.conversation_reply(context)
+        body.update({"reply": lead + problem, "intent": "problem", "generated_problem": problem, "practice_type": practice_type,
+                     "assistance": assistance, "skill_goal_id": GOAL, "skill_requirement_index": 0, **changes})
+        return body
+    return reply
+
+
+def test_leaving_a_starting_point_check_for_guided_work_closes_it(boot):
+    ai = DemoProvider()
+    app, client = boot(ai)
+    store, sid = app.state.store, open_thread(app)
+    started = client.post("/api/courses/math290/chat-session/diagnostic", json={"event_id": "check-1"}).json()["session"]
+    question = started["checkpoint"]["current_problem"]
+    assert started["diagnostic"] == {"position": 1, "of": 5, "finished": False} and started["progress"]["sealed"] is True
+    first = "Find the composite of the two synthetic maps g then f on {1, 2}."
+    ai.script["conversation_reply"] = issues(first, plan_updates=[])
+    view = say(client, sid, "Skip this. Teach me composition instead, with hints.", "leave")
+    state = app.state.conversation.row(sid)["state"]
+    # The check's question is saved for later and the check is over: the header and the seal are gone.
+    assert state["diagnostic"]["closed"] is True and state["diagnostic"]["index"] == 0 and state["uncued"] is False
+    assert [p["current_problem"] for p in state["parked_problems"]] == [question]
+    assert view["diagnostic"] is None and view["progress"]["sealed"] is False
+    a = store.one("SELECT source,assistance,novelty_verified FROM chat_episodes WHERE id=?", (state["episode_id"],))
+    assert (a["source"], json.loads(a["assistance"])) == ("generated", ["guided teaching"])
+    # The tutor's next guided problem, with a hint, is ordinary guided work: not a check question, not sealed, not unaided.
+    second = "Now find the composite f then g on {1, 2}."
+    ai.script["conversation_reply"] = issues(second, assistance="hint", lead="Right. Hint: apply g last.\n\n", intent="answer",
+                                             correctness="correct", problem_status="complete")
+    view = say(client, sid, "g(f(1)) = 2 and g(f(2)) = 1.", "answer-a")
+    state = app.state.conversation.row(sid)["state"]
+    b = store.one("SELECT source,assistance,novelty_verified,problem FROM chat_episodes WHERE id=?", (state["episode_id"],))
+    assert (b["problem"], b["source"], json.loads(b["assistance"])) == (second, "generated", ["guided teaching"])
+    assert state["uncued"] is False and view["progress"]["sealed"] is False and view["diagnostic"] is None
+    assert "Hint: apply g last." in view["messages"][-1]["content"]
+    sent = [c for p, c in ai.calls if p == "conversation_reply"][-1]
+    assert "diagnostic" not in sent                                            # the tutor is no longer told that it must not teach
+    assert (state.get("why") or {}).get("episode_id") != state["episode_id"]
+    assert store.one("SELECT COUNT(*) AS n FROM chat_episodes WHERE session_id=? AND source='diagnostic'", (sid,))["n"] == 1
+
+
+def test_a_plain_request_ends_a_starting_point_check_without_a_model_call(boot):
+    ai = DemoProvider()
+    app, client = boot(ai)
+    sid = open_thread(app)
+    started = client.post("/api/courses/math290/chat-session/diagnostic", json={"event_id": "check-1"}).json()["session"]
+    question = started["checkpoint"]["current_problem"]
+    say(client, sid, "A complete valid argument.", "answer-0")                 # one question answered, the second is open
+    open_question = app.state.conversation.row(sid)["state"]["current_problem"]
+    before = len(ai.calls)
+    view = say(client, sid, "End the starting-point check.", "stop")
+    state = app.state.conversation.row(sid)["state"]
+    assert len(ai.calls) == before and view["messages"][-1]["content"].startswith("The starting-point check is closed.")
+    assert state["diagnostic"]["closed"] is True and state["diagnostic"]["index"] == 1 and state["current_problem"] == "" and state["uncued"] is False
+    assert [p["current_problem"] for p in state["parked_problems"]] == [open_question] and open_question != question
+    assert view["diagnostic"] is None and view["progress"]["sealed"] is False
+    # The answered question stays as evidence; the unanswered one added none.
+    rows = ledger.observations(app.state.store, "math290", dimension="overall")
+    assert [(o.outcome, o.condition) for o in rows] == [("success", "independent_unfamiliar")]
+    assert conversation_module.END_CHECK.search("Stop the check") and conversation_module.END_CHECK.search("skip this check please")
+    assert not conversation_module.END_CHECK.search("Check where I am.") and not conversation_module.END_CHECK.search("I will check the end case first.")
+
+
+def test_asking_for_help_on_a_check_question_ends_the_check_and_the_tutor_may_teach(boot):
+    ai = DemoProvider()
+    app, client = boot(ai)
+    sid = open_thread(app)
+    client.post("/api/courses/math290/chat-session/diagnostic", json={"event_id": "check-1"})
+    question = app.state.conversation.row(sid)["state"]["current_problem"]
+    view = say(client, sid, "Can you give me a hint?", "help")
+    state = app.state.conversation.row(sid)["state"]
+    sent = [c for p, c in ai.calls if p == "conversation_reply"][-1]
+    assert "diagnostic" not in sent and sent["explicit_help_request"] is True
+    assert state["diagnostic"]["closed"] is True and state["uncued"] is False and state["current_problem"] == question
+    assert view["diagnostic"] is None and view["progress"]["sealed"] is False
+    assert "The starting-point check is closed." in view["messages"][-1]["content"] and "asked for help" in view["messages"][-1]["content"]
+    # The question stays open as ordinary helped work: an answer now is recorded as assisted, never as an unaided check result.
+    say(client, sid, "This has a bad step.", "after-help")
+    assert [(o.outcome, o.condition) for o in ledger.observations(app.state.store, "math290", dimension="overall")] in ([], [("gap", "assisted")])
 
 
 def test_diagnostic_is_refused_during_independent_work_and_without_skills(boot):
@@ -469,6 +643,55 @@ def test_view_lists_due_reviews_from_the_ledger_and_the_goal_loop_and_says_why(b
     assert view["why"]["rule"] == "delayed_review" and view["why"]["skill_id"] == GOAL and view["why"]["applies_to"] == "next_recommendation"
     assert view["parked_problems"] == [] and view["hint_level"] == "normal" and view["diagnostic"] is None
     assert client.get("/api/courses/math290/explain").json()["due_reviews"] == view["progress"]["due_reviews"]
+
+
+def test_a_goal_loop_review_overtaken_by_later_checks_in_the_ledger_is_no_longer_due(boot):
+    app, client = boot()
+    store, now = app.state.store, time.time()
+    conversation = app.state.conversation
+    store.execute("UPDATE goal_model SET status='ready',review_due=? WHERE goal_id=?", (now - 2 * DAY, GOAL))
+    due = conversation.due_reviews("math290")
+    assert [(d["skill_id"], d["source"]) for d in due] == [(GOAL, "goal loop")]
+    assert conversation.core("math290")["decision"]["rule"] == "delayed_review"
+    # Unaided checks recorded since then, as passed reviews in chat are: an earlier success, then one after the date fell due.
+    observe(store, GOAL, "c1", created=now - 4 * DAY)
+    observe(store, GOAL, "c2", created=now - 60)
+    core = conversation.core("math290")
+    est = core["estimates"][(GOAL, "overall")]
+    assert est["retention"] == "demonstrated" and est["review"]["due"] > now + 2 * DAY
+    assert core["gates"][GOAL]["due"] == pytest.approx(now - 2 * DAY, abs=5)    # the goal loop's own record is untouched
+    assert conversation.due_reviews("math290") == []
+    assert (core["decision"]["rule"], core["decision"]["skill_id"]) != ("delayed_review", GOAL)
+    sid = open_thread(app)
+    view = client.get(f"/api/courses/math290/chat-session/{sid}").json()["session"]
+    assert view["progress"]["due_reviews"] == [] and view["why"]["rule"] != "delayed_review"
+    # A check dated before the goal loop's date does not overtake it.
+    store.execute("UPDATE goal_model SET status='ready',review_due=? WHERE goal_id='m290.surjectivity_proofs'", (now - 30,))
+    observe(store, "m290.surjectivity_proofs", "s1", created=now - 5 * DAY)
+    observe(store, "m290.surjectivity_proofs", "s2", created=now - 3 * DAY)
+    assert [(d["skill_id"], d["source"]) for d in conversation.due_reviews("math290")] == [("m290.surjectivity_proofs", "goal loop")]
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_the_start_review_control_opens_an_unaided_problem_with_or_without_an_open_one(boot, opened):
+    review = "Decide whether the synthetic map h on the integers given by h(n) = 2n is injective, and justify it."
+    ai = DemoProvider({"conversation_reply": issues(review, practice_type="delayed_review")})
+    app, client = boot(ai)
+    store, now = app.state.store, time.time()
+    observe(store, GOAL, "a1", created=now - 3 * DAY)
+    saved = "Prove that the saved synthetic map is injective."
+    sid = open_thread(app, problem=saved if opened else "")
+    label = client.get(f"/api/courses/math290/chat-session/{sid}").json()["session"]["progress"]["due_reviews"][0]["label"]
+    for text in ("Start a cold review, without help, for: " + label, "Start the delayed review for: " + label):     # the control, and its earlier wording
+        assert conversation_module.wants_independent(conversation_module.affirmative_navigation(text))
+    view = say(client, sid, "Start a cold review, without help, for: " + label, "review")
+    assert view["pending"] is None                                            # not "The tutor could not finish this step"
+    state = app.state.conversation.row(sid)["state"]
+    episode = store.one("SELECT problem,source,assistance,novelty_verified FROM chat_episodes WHERE id=?", (state["episode_id"],))
+    assert (episode["problem"], episode["assistance"], episode["novelty_verified"]) == (review, "[]", 1)
+    assert state["uncued"] is True and state["current_problem"] == review
+    assert [p["current_problem"] for p in state["parked_problems"]] == ([saved] if opened else [])
+    assert purposes(ai).count("conversation_reply") == 1
 
 
 def test_welcome_back_mentions_a_due_review(boot, monkeypatch):
@@ -636,6 +859,59 @@ def test_a_repeated_error_on_a_second_problem_offers_the_existing_short_lesson(b
     assert context["repeated_error"] is None                                  # one tagged problem is not a pattern
     assert app.state.conversation.source_context(app.state.conversation.row(sid))["repeated_error"] == {
         "tag": "direction", "problems": 2, "topic": "which way an implication runs"}
+
+
+@pytest.mark.parametrize("answer", [
+    "I am allowed to assume f(a)=f(b). Then 2a+1=2b+1, so a=b.",                       # matched no keyword: was answered with the offer again
+    "Assume f(a)=f(b). There is no other assumption, so 2a+1=2b+1 and a=b.",           # 'no' used to decline the offer
+    "Ok, assume f(a)=f(b). Then 2a+1=2b+1 so a=b.",                                    # 'ok' used to start a lesson nobody chose
+])
+def test_an_answer_to_the_tutors_question_after_a_lesson_offer_is_graded_not_read_as_a_choice(boot, answer):
+    wrong = answered("Not yet. Which claim are you allowed to assume?", correctness="incorrect", problem_status="open",
+                     error_tag="direction", broken_quote="bad", suspected_cause="The implication may be read backwards.")
+    ai = DemoProvider({"conversation_reply": wrong})
+    app, client = boot(ai)
+    store, now = app.state.store, time.time()
+    store.execute("INSERT INTO chat_episodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("episode-old", "thread-0", "math290", "An earlier, different synthetic problem.", "generated", "LEARN", "", "A bad start.", "[]", "[]", "incorrect", 0, 0, now - DAY, now - DAY, None, 1))
+    store.execute("INSERT INTO chat_episode_findings(id,episode_id,attempt_index,outcome,error_tag,broken_quote,suspected_cause,alternatives,status,created,dimensions) "
+                  "VALUES ('finding-old','episode-old',0,'incorrect','direction','bad','','[]','tentative; focused check required',?,'{}')", (now - DAY,))
+    sid = open_thread(app, problem="Prove that the saved synthetic map is injective.")
+    offered = say(client, sid, "So f(a)=f(b) follows from a=b, a bad step.", "turn-1")
+    assert offered["messages"][-1]["content"].endswith("Would you like to do that?") and offered["checkpoint"]["detour"]["phase"] == "proposed"
+    assert purposes(ai).count("conversation_reply") == 1
+    ai.script["conversation_reply"] = answered("Yes. That is the assumption; the rest follows.", correctness="correct", problem_status="complete")
+    view = say(client, sid, answer, "turn-2")
+    # The message went to the tutor as an answer to the open problem and was graded as a revision of it.
+    assert purposes(ai).count("conversation_reply") == 2
+    assert [c for p, c in ai.calls if p == "conversation_reply"][-1]["learner_message"] == answer
+    assert view["messages"][-1]["content"].startswith("Yes. That is the assumption")
+    episode = store.one("SELECT first_answer,revisions,outcome FROM chat_episodes WHERE id='episode-open'")
+    assert episode["first_answer"] == "So f(a)=f(b) follows from a=b, a bad step." and episode["outcome"] == "incorrect"
+    assert [(r["text"], r["outcome"]) for r in json.loads(episode["revisions"])] == [(answer, "correct")]
+    # No lesson was started, the offer is gone and it is not made again for this difficulty.
+    state = app.state.conversation.row(sid)["state"]
+    assert state["detour"] is None and state["repeated_error_offered"] == ["direction"] and state["episode_id"] == "episode-open"
+    assert store.one("SELECT COUNT(*) AS n FROM chat_episodes WHERE assistance LIKE '%prerequisite detour%'")["n"] == 0
+
+
+def test_a_plain_yes_to_a_lesson_offer_still_starts_the_lesson(boot):
+    wrong = answered("Not yet. Which claim are you allowed to assume?", correctness="incorrect", problem_status="open", error_tag="direction", broken_quote="bad")
+    ai = DemoProvider({"conversation_reply": wrong})
+    app, client = boot(ai)
+    store, now = app.state.store, time.time()
+    store.execute("INSERT INTO chat_episodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("episode-old", "thread-0", "math290", "An earlier, different synthetic problem.", "generated", "LEARN", "", "A bad start.", "[]", "[]", "incorrect", 0, 0, now - DAY, now - DAY, None, 1))
+    store.execute("INSERT INTO chat_episode_findings(id,episode_id,attempt_index,outcome,error_tag,broken_quote,suspected_cause,alternatives,status,created,dimensions) "
+                  "VALUES ('finding-old','episode-old',0,'incorrect','direction','bad','','[]','tentative; focused check required',?,'{}')", (now - DAY,))
+    sid = open_thread(app, problem="Prove that the saved synthetic map is injective.")
+    say(client, sid, "So f(a)=f(b) follows from a=b, a bad step.", "turn-1")
+    ai.script.pop("conversation_reply")
+    view = say(client, sid, "Yes please.", "turn-2")
+    detour = view["checkpoint"]["detour"]
+    assert detour["phase"] == "learning" and detour["parent_problem"] == "Prove that the saved synthetic map is injective."
+    assert store.one("SELECT COUNT(*) AS n FROM chat_episodes WHERE assistance LIKE '%prerequisite detour%'")["n"] == 1
+    assert json.loads(store.one("SELECT revisions FROM chat_episodes WHERE id='episode-open'")["revisions"]) == []     # yes is not an answer
 
 
 def test_a_passed_delayed_review_doubles_the_next_interval(boot):

@@ -7,6 +7,7 @@ import time
 from fastapi import HTTPException
 
 from learning_reference import Probe, prerequisite_status, round_status
+from . import math_evidence
 from .ai import AIUnavailable
 from .config import ROOT
 from .db import digest, dumps, uid
@@ -302,6 +303,7 @@ class Engine:
                         result.update({"action": "hint", "card": hints[count], "message": f"Hint {count+1} of 2. This attempt is assisted."})
                 if result.get("card"):
                     slot["assisted"] = True
+                    math_evidence.withdraw_legacy(c, [item["family"]], "a hint or lesson card was opened for this task family")
                     c.execute("UPDATE evidence SET eligible=0 WHERE family=?", (item["family"],))
             elif kind == "confirm_reading":
                 attempt = c.execute("SELECT * FROM attempts WHERE id=? AND assignment_id=?", (request.get("attempt_id"), a_id)).fetchone()
@@ -326,6 +328,7 @@ class Engine:
                     if c.execute("SELECT 1 FROM reservations r JOIN assignments a ON a.id=r.assignment_id WHERE r.family=? AND a.closed=0", (family,)).fetchone():
                         raise HTTPException(409, "This family is still reserved by an active form.")
                     c.execute("INSERT OR IGNORE INTO exposure VALUES (?,?,?)", (family, "irreversible solution retirement", time.time()))
+                    math_evidence.withdraw_legacy(c, [family], "the solutions of this task family were retired")
                     c.execute("UPDATE evidence SET eligible=0 WHERE family=?", (family,))
                 a["settings"]["retired"] = True
                 result["message"] = "Form retired across the workspace. It can no longer supply independent credit."

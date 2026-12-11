@@ -120,7 +120,8 @@ class Study:
         if current['status'] not in ('active','retry'):raise HTTPException(409,'The current work changed. Reload before switching subjects.')
         ps=current['state'];loop=ps.get('loop');now=time.time()
         if loop and loop.get('active_since'):
-            if not ps['paused']:loop['active_seconds']+=max(0,now-loop['active_since'])
+            from .goal_loop import worked
+            loop['active_seconds']+=worked(loop,now,ps['paused'])
             loop['active_since']=None
         ps['paused']=True;ps['interrupted']=True;ps['_suspended_status']=current['status']
         c.execute("UPDATE study_sessions SET state=?,status='suspended',revision=revision+1,updated=? WHERE id=?",(dumps(ps),now,current['id']))
@@ -181,7 +182,14 @@ class Study:
         if active:
             current=self.session(active['id']);active_goal=current['state'].get('loop',{}).get('goal_id')
             same_homework=mode!='HOMEWORK' or not homework or homework.strip()==current['state'].get('homework','').strip()
-            if not resume_session_id and same_homework and current['course_id']==course_id and current['mode']==mode and (not topic_id or current['topic_id']==topic_id) and active_goal==goal_id:return {"id":current['id'],"resumed":True}
+            if not resume_session_id and same_homework and current['course_id']==course_id and current['mode']==mode and (not topic_id or current['topic_id']==topic_id) and active_goal==goal_id:
+                from .goal_loop import AWAY_SECONDS
+                lp=current['state'].get('loop')
+                if lp and lp.get('active_since') and current['status']=='active' and time.time()-lp['active_since']>AWAY_SECONDS:
+                    # Coming back to an open question after an absence: the absence is not work, and the clock starts again now.
+                    lp['active_since']=time.time()
+                    self.store.execute("UPDATE study_sessions SET state=? WHERE id=?",(dumps(current['state']),current['id']))
+                return {"id":current['id'],"resumed":True}
         topic=topic_record(self.store,topic_id or path["next_topic"],course_id)
         if not topic:raise HTTPException(422,"Select a topic from this subject's learning path.")
         previous={'id':resume_session_id} if resume_session_id else self.store.one("SELECT id FROM study_sessions WHERE course_id=? AND topic_id=? AND mode=? AND status='suspended' AND COALESCE(json_extract(state,'$.loop.goal_id'),'')=? AND (?='' OR trim(COALESCE(json_extract(state,'$.homework'),''))=trim(?)) ORDER BY updated DESC LIMIT 1",(course_id,topic["id"],mode,goal_id or '',homework if mode=='HOMEWORK' else '',homework if mode=='HOMEWORK' else ''))
@@ -551,6 +559,9 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 if identified_homework:
                     a['mode']='HOMEWORK';s['homework']=q['prompt'] if q else text;s['root_target']=s['homework'];s['interrupted']=True;s['current_help']=True
                     c.execute('UPDATE comprehension_evidence SET independent=0 WHERE attempt_id IN (SELECT id FROM study_attempts WHERE session_id=?)',(sid,))
+                    # The ledger follows: work already recorded in this session stops counting as independent there too.
+                    for earlier in c.execute('SELECT id FROM study_attempts WHERE session_id=?',(sid,)).fetchall():
+                        for source in ('goal_observation','comprehension'):math_evidence.downgrade(c,source,earlier[0],'identified as homework')
                     c.execute("UPDATE concept_state SET color='yellow',reason='The task was identified as graded homework; use a fresh independent check.' WHERE topic_id=? AND color='green'",(a['topic_id'],))
                 if self.independent(a) and not s.get("first_graded"):
                     s["feedback"]="Submit your complete attempt, pause, or end this assessment."
@@ -774,7 +785,7 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 # history gate checks the actual mathematical task instead.
                 c.execute("INSERT OR IGNORE INTO comprehension_evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",(r["id"],r["topic_id"],r["kind"],outcome,int(verdict["complete"]),int(independent),int(st.get("unfamiliar",False) and not history_unverified),q["family"],r["actual_delay"],1,time.time()))
                 if not rechecking:
-                    math_evidence.record_comprehension(c,course_id=a['course_id'],topic_id=r['topic_id'],attempt=r,verdict=verdict,independent=independent,family=q['family'],grader_model=getattr(self.ai,'model',None))
+                    math_evidence.record_comprehension(c,course_id=a['course_id'],topic_id=r['topic_id'],attempt=r,verdict=verdict,independent=independent,family=math_evidence.task_family(q),grader_model=getattr(self.ai,'model',None))
                 st["serious_attempts"]+=int(verdict["substantive"]);st["first_graded"]=True
                 if st.get('loop') and not rechecking:
                     self.goal_loop.observe(c,live,st,q,verdict,correct,independent,r)

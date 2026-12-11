@@ -68,7 +68,9 @@ GOAL, GOAL2 = "m290.injectivity_proofs", "m290.surjectivity_proofs"
 
 # --- the scripted fake for the Math app ---------------------------------------------------------
 
-ASK = "State each variable you introduce together with its domain, then decide whether {f} is {p} and justify your answer."
+# Ordinary proof statements: nothing in the wording asks for the declaration the scripted learner leaves out,
+# so the feedback about it can only come from the grader's notation verdict.
+ASK = "Decide whether {f} is {p}, and prove your answer."
 PROMPTS = {
     (GOAL, "diagnostic"): "Let f: R -> R be given by f(x) = 3x + 2. " + ASK.format(f="f", p="injective"),
     (GOAL, "related"): "Let g: Z -> Z be given by g(n) = 5n - 7. " + ASK.format(f="g", p="injective"),
@@ -500,15 +502,20 @@ def scenario_a(w, r):
             by_dimension == {"overall": "gap", "conceptual": "success", "procedural": "success", "notation": "gap"}, by_dimension)
     r.check("diagnosis separates the reasoning from the written form (notation_not_concept)", found["code"] == "notation_not_concept", found)
     r.check("the feedback keeps the learner's own reasoning and quotes it", "Preserved:" in seen["feedback"] and "Suppose f(a) = f(b)" in seen["feedback"], seen["feedback"])
-    r.check("the feedback asks for the step that is actually missing", "State each variable you introduce together with its domain" in seen["feedback"]
-            and seen["feedback"].endswith("What would you write for that part?"), seen["feedback"])
+    r.check("the feedback names the missing part from the grader's notation verdict, in the course rubric's words",
+            "The reasoning is shown. What is missing is notation (variables declared with their domains" in seen["feedback"]
+            and seen["feedback"].endswith("What would you write for that part?") and "State each variable" not in first["question"]["prompt"], seen["feedback"])
+    r.check("the grader's own free-text reason is not passed on to the learner", "never introduced" not in seen["feedback"], seen["feedback"])
     probes = [c for p, c in w.math_ai.calls if p == "goal_prepare" and c.get("phase") == "probe"]
     r.check("no prerequisite probe is opened and the goal is not marked needs_work", not probes and seen["loop"]["phase"] == "diagnostic"
             and seen["question"]["id"] == first["question"]["id"] and seen["color"] == "orange", (len(probes), seen["loop"]["phase"], seen["color"]))
 
     w.clock.jump(0.02, "the learner asks for a hint")
+    offered = seen["can_hint"]
     w.event(sid, "hint")
     hint = w.view(sid)["feedback"]
+    r.check("a hint is offered once the unaided attempt is graded, and it is about the missing written step",
+            offered is True and first["can_hint"] is False and "notation (variables declared with their domains" in hint, (offered, hint))
     seen = w.answer(sid, A_REVISED)
     audit = w.audit("math290", GOAL)
     revision = [row for row in audit["rows"] if row["dimension"] == "overall"][-1]
@@ -700,11 +707,14 @@ def scenario_c(w, r):
     r.check("the check finished and the model views opened again", seen["diagnostic"] == {"position": 3, "of": 3, "finished": True} and told["sealed"] is False, seen["diagnostic"])
     r.check("each right answer is one counted independent observation", all(evidence[label]["counted"] == ["independent, new task family"] for label in UNGROUNDED), evidence)
     wrong = evidence["Compute the variance of a small sample"]
-    r.check("the wrong answer is recorded and not counted (chat evidence can raise an estimate, never lower it)",
-            wrong["counted"] == [] and wrong["not_counted"] == ["independent_repeat: not independent evidence"], wrong)
+    r.check("the wrong answer is one counted independent gap (the check can lower an estimate as well as raise it)",
+            wrong["counted"] == ["independent, new task family"] and wrong["not_counted"] == [] and "1 independent observation" in wrong["range"], wrong)
     r.check("the check added evidence only: no goal status moved", {e["goal_loop"] for e in evidence.values()} == {"unassessed"})
-    r.check("the next recommendation is the skill that still has no counted observation", told["why_this_question"]["label"] == "Compute the variance of a small sample"
-            and told["why_this_question"]["rule"] == "diagnostic", told["why_this_question"]["rule"])
+    planner = w.app.state.conversation.core(course)["decision"]
+    missed = next(s["skill_id"] for s in told["skills"] if s["label"] == "Compute the variance of a small sample")
+    r.check("the open question is still the one answered wrongly, and the practice planner (read in process) now picks practice on that skill",
+            told["why_this_question"]["label"] == "Compute the variance of a small sample" and (planner["rule"], planner["skill_id"]) == ("practice", missed),
+            (told["why_this_question"]["rule"], planner["rule"], planner["skill_id"]))
 
     removed = w.call(w.math, "DELETE", f"{base}/context-uploads/{uploads['week2-notes.txt']}")
     upload(w, course, "week2-notes-revised.txt", WEEK2_REVISED, "notes")

@@ -146,6 +146,8 @@ def unify_families(store):
             exposure = c.execute("SELECT reason,created FROM exposure WHERE family=?", (old,)).fetchone()
             if exposure:
                 c.execute("INSERT OR IGNORE INTO exposure VALUES (?,?,?)", (new, exposure[0], exposure[1]))
+                from . import math_evidence
+                math_evidence.withdraw_legacy(c, [old, new], "the task family was merged with one already shown")
                 c.execute("UPDATE evidence SET eligible=0 WHERE family IN (?,?)", (old, new))
             shown = c.execute("SELECT assignment_id,created FROM presentations WHERE family=?", (old,)).fetchone()
             if shown:

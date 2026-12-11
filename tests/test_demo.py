@@ -66,7 +66,13 @@ def test_a_ends_with_the_gap_counted_the_helped_success_not_counted_and_the_unai
     steps = {s["action"]: s["key_response_fields"] for s in scenario(full, "A")["steps"]}
     told = steps["Submit the proof with the declaration left out"]
     assert told["diagnosis"] == "Reasoning shown; a required written step is missing." and told["phase"] == "diagnostic"
-    assert told["feedback"].startswith("Preserved: ") and "State each variable you introduce together with its domain" in told["feedback"]
+    # The missing part is named from the grader's notation verdict. The question is an ordinary proof statement, so
+    # nothing in its wording could have supplied that (before, the demo's own prompt asked for the declaration).
+    assert told["feedback"].startswith("Preserved: ") and "The reasoning is shown. What is missing is notation (variables declared with their domains" in told["feedback"]
+    received = steps["Receive an assessment, to be done without help"]["question"]
+    assert received == "Let f: R -> R be given by f(x) = 3x + 2. Decide whether f is injective, and prove your answer." and "domain" not in received
+    hinted = steps["Ask for a hint, then resubmit with the declaration"]["hint"]
+    assert hinted.startswith("Hint: keep every line of your reasoning.") and "notation" in hinted
 
 
 def test_b_ends_with_a_parser_decided_gap_then_an_unaided_syntax_success(full):
@@ -92,9 +98,10 @@ def test_c_builds_skills_from_the_uploads_flags_what_is_wrong_and_keeps_evidence
     assert {status for label, status in end["nodes"].items() if label not in ("Range", "Summation notation")} == {"active"}
     assert end["open_issues"] == ["missing_prerequisite", "unsupported"]
     assert end["evidence"]["Compute the mean of a small sample"]["counted"] == ["independent, new task family"]
+    # The unaided wrong answer in the starting-point check is counted as a gap, not filed as "not independent".
     assert end["evidence"]["Compute the variance of a small sample"] == {
-        "counted": [], "not_counted": ["independent_repeat: not independent evidence"],
-        "range": "not enough evidence yet (0 independent observations; plausible range 2% to 98%)", "goal_loop": "unassessed"}
+        "counted": ["independent, new task family"], "not_counted": [],
+        "range": "not enough evidence yet (1 independent observation; plausible range 1% to 84%)", "goal_loop": "unassessed"}
     assert end["course_id"].startswith("subject_") and "variance" in end["next"]
     seen = {s["action"]: s["key_response_fields"] for s in scenario(full, "C")["steps"]}
     assert "contradiction" in seen["Read the course map"]["issues"] and seen["Read the course map"]["cited_sources"] == ["week1-notes.md", "week2-notes.txt"]

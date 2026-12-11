@@ -82,9 +82,21 @@ def affirmative_navigation(text):
     return ''.join(parts)
 
 
+# A reply to a lesson offer that rode on a tutoring question: nothing but a plain yes or no, optionally naming where to go.
+BARE_CHOICE=re.compile(r"""\s*(?:
+    (?:yes|yeah|yep|sure|ok|okay|please|no|nah|nope|not\s+now|maybe\s+later|no\s+thanks?|no\s+thank\s+you)(?:\s*,?\s*(?:please|thanks|thank\s+you))?
+  | (?:(?:yes|yeah|ok|okay|sure)\s*,?\s*)?(?:let\W*s\s+do\s+(?:it|that)|do\s+(?:it|that)|sounds\s+good|(?:start|do|take)\s+the\s+(?:short\s+)?lesson)(?:\s*,?\s*please)?
+  | (?:(?:no|nah|nope|not\s+now)\s*,?\s*)?(?:(?:go\s+)?back\s+to|return\s+to|resume|continue(?:\s+with)?|stay\s+(?:on|with)|keep\s+(?:going|working)\s+(?:on|with))\s+
+      (?:the\s+|my\s+|this\s+)?(?:current\s+|saved\s+|original\s+)?(?:problem|plan|question|proof)
+  )\s*[.!]*\s*""",re.I|re.X)
+
+# The learner asks to leave a running starting-point check.
+END_CHECK=re.compile(r"\b(?:stop|end|quit|leave|cancel|exit|close|abandon|skip)\b[^.?!\n]{0,30}\b(?:check|diagnostic)\b",re.I)
+CHECK_CLOSED='The starting-point check is closed. The questions you answered stay as evidence.'
+
 def wants_independent(text):
     text=affirmative_navigation(text)
-    return bool(re.search(r'\b(?:on my own|without (?:any )?(?:help|hints|cues)|unaided|independent(?:ly)?|uncued|cold review)\b',text,re.I))
+    return bool(re.search(r'\b(?:on my own|without (?:any )?(?:help|hints|cues)|unaided|independent(?:ly)?|uncued|cold review|start (?:the|a|my) delayed review)\b',text,re.I))
 
 
 def requests_help(text):
@@ -255,7 +267,7 @@ class Conversation:
 
     def goal_coverage(self,course_id,session_id,goal_text):
         """Course requirements and their actual evidence, without inferred mastery."""
-        goals=[json.loads(r['body']) for r in self.store.rows('SELECT body FROM performance_goals WHERE course_id=? ORDER BY position',(course_id,))]
+        goals=self._goal_bodies(course_id)
         fallback=not goals
         if fallback:
             goals=[{'id':r['id'],'target':r['label'],'section':None,'requirements':[r['description'] or r['label']]}
@@ -833,10 +845,30 @@ class Conversation:
         """One course as the shared core sees it: graph, replayed estimates, the goal loop's gates and the next pick."""
         now=time.time() if now is None else now
         with self.store.connect() as c:
-            g=kgraph.graph(c,course_id);observations=ledger.observations(c,course_id);profile=registry.profile(c,course_id)
+            g=self._graph(course_id,c);observations=ledger.observations(c,course_id);profile=registry.profile(c,course_id)
         estimates=learner_model.estimate_all(observations,now);gates=math_evidence.gates(self.store,course_id)
         return {'graph':g,'observations':observations,'estimates':estimates,'gates':gates,'now':now,'profile':profile,
                 'decision':selector.choose(g,estimates,now,gates=gates,last=self._last_attempt(observations,{n['id'] for n in selector.candidates(g)}))}
+
+    def _graph(self,course_id,c=None):
+        """The course graph without what rests only on material now set aside (or on a key or learner work).
+
+        A build leaves such material out, but material can be set aside after a build. Until the next build its nodes
+        are still stored; here they are not shown, not assessed and not named to a model.
+        """
+        def read(c):
+            hidden=[r[0] for r in c.execute("""SELECT p.id FROM source_pages p JOIN course_sources s ON s.id=p.source_id WHERE s.course_id=?
+                AND (s.role NOT IN ('book','notes','practice','assessment') OR COALESCE(json_extract(s.metadata,'$.deferred'),0)=1)""",(course_id,)).fetchall()]
+            return kgraph.hide_pages(kgraph.graph(c,course_id),hidden)
+        if c is not None:return read(c)
+        with self.store.connect() as own:return read(own)
+
+    def _goal_bodies(self,course_id):
+        """Goal bodies in course order. A goal taken from the course map is listed only while its node is in the map this app uses."""
+        bodies=[json.loads(r['body']) for r in self.store.rows('SELECT body FROM performance_goals WHERE course_id=? ORDER BY position',(course_id,))]
+        if not any(b.get('origin')=='extracted' for b in bodies):return bodies
+        nodes=self._graph(course_id)['nodes']
+        return [b for b in bodies if b.get('origin')!='extracted' or b.get('id') in nodes]
 
     @staticmethod
     def _last_attempt(observations,skills=None):
@@ -878,7 +910,8 @@ class Conversation:
         for (skill_id,dimension),est in core['estimates'].items():
             if dimension=='overall' and skill_id in skills:add(skill_id,nodes[skill_id]['label'],(est.get('review') or {}).get('due'),'review schedule',skill_id)
         for skill_id,gate in core['gates'].items():
-            add(skill_id,(nodes.get(skill_id) or {}).get('label') or skill_id,gate.get('due'),'goal loop',skill_id)
+            # The goal loop's date only moves in its own workspace; a later counted check recorded here overtakes it.
+            add(skill_id,(nodes.get(skill_id) or {}).get('label') or skill_id,selector.gate_due(core['estimates'].get((skill_id,'overall')),gate),'goal loop',skill_id)
         return sorted(found.values(),key=lambda x:(x['due'],x['label']))
 
     def _why(self,state,core):
@@ -928,7 +961,7 @@ class Conversation:
             AND COALESCE(json_extract(s.metadata,'$.deferred'),0)!=1""",(course_id,)):
             pages[r['id']]={'id':r['id'],'source_id':r['source_id'],'source':r['name'],'role':r['role'],'page':r['label'],'pdf_page':r['pdf_page'],
                             'has_image':json.loads(r['metadata']).get('kind') not in ('text','image')}
-        return {'sealed':False,**kgraph.public_view(kgraph.graph(self.store,course_id),pages)}
+        return {'sealed':False,**kgraph.public_view(self._graph(course_id),pages)}
 
     # --- starting-point check -----------------------------------------------------
 
@@ -1042,8 +1075,7 @@ class Conversation:
         topic={'label':(current or row['goal'])[:300],'keywords':keywords,'source_pages':[]}
         pages=reference_pages(self.sources.context(course_id,topic,limit=4))
         goals=[]
-        for item in self.store.rows('SELECT body FROM performance_goals WHERE course_id=? ORDER BY position',(course_id,)):
-            g=json.loads(item['body'])
+        for g in self._goal_bodies(course_id):
             goals.append({k:g.get(k) for k in ('id','target','section','exercises','requirements')})
         if course_id=='math290' and row.get('id') and (self._mentions_board(row['id']) or re.search(r'\b(?:board|count.*relations|possible.*bijections)\b',self.imported_history(row['id']),re.I)):
             goals.extend({'id':gid,'target':label,'section':None,'exercises':[],
@@ -1565,6 +1597,20 @@ class Conversation:
                     'problem_started':bool(saved and saved['first_answer']),'uncued':False,'detour':deepcopy(entry.get('detour')),'parked_problems':items})
             respond('Back to the parked problem:\n\n'+parked[number-1]['current_problem'],restore_parked)
             return
+        if mode=='LEARN' and self._diagnostic(state,mode)[0] and END_CHECK.search(learner_text) and len(learner_text.split())<=12:
+            def end_check(st,c):
+                st['diagnostic']['closed']=True
+                if (st.get('current_problem') and st.get('problem_status')=='open' and not st.get('problem_started')
+                        and (st.get('why') or {}).get('episode_id')==st.get('episode_id')):
+                    # Its unanswered question is kept under For later, not left open as if it were ordinary practice.
+                    st.setdefault('parked_problems',[]).append({'current_problem':st['current_problem'],'context_id':st.get('context_id'),
+                        'episode_id':st.get('episode_id'),'last_justified':st.get('last_justified',''),'next_obstacle':st.get('next_obstacle',''),
+                        'parked_at':now,'reason':'starting-point check ended'})
+                    st.update({'current_problem':'','problem_status':'none','episode_id':None,'context_id':uid('context_'),
+                               'last_justified':'','next_obstacle':'','problem_started':False})
+                st['uncued']=False
+            respond(CHECK_CLOSED+' Its open question is saved under For later. What would you like to work on?',end_check)
+            return
         if mode=='LEARN' and assessment_practice_request(learner_text):
             respond('Choose a course assessment problem to practice. Your current place will stay saved until you select one.',kind='source_practice_offer')
             return
@@ -1627,6 +1673,14 @@ class Conversation:
                     st['last_justified']=learner_text;st['problem_started']=True;st['detour']['phase']='choice'
                 respond('You have shown understanding. Return to the saved problem or keep practicing?' if detour.get('parent_problem') else "You have shown understanding. Return to today's plan or keep practicing?",record_understanding)
                 return
+        if mode=='LEARN' and phase=='proposed' and detour.get('offered') and not BARE_CHOICE.fullmatch(learner_text):
+            # This offer was appended to an ordinary tutoring reply that ended with the tutor's own question, so the next message is
+            # usually an answer to that question. Only a short, plain yes or no is read as a reply to the offer; anything else
+            # withdraws it (it is not offered again) and is handled as the ordinary message it is, so an answer is graded.
+            with self.store.transaction() as c:
+                live=self.row(sid,c=c);st=live['state'];st['detour']=None
+                c.execute('UPDATE chat_sessions SET state=?,updated=? WHERE id=?',(dumps(st),now,sid))
+            row=self.row(sid);state=row['state'];detour={};phase=None
         if mode=='LEARN' and phase in ('proposed','choice'):
             keep=bool(re.search(r'\b(?:keep|more|continue)\b.{0,20}\b(?:practic|learn|example)',answer))
             decline=not keep and bool(re.search(r'\b(?:no|nah|not now|return|back|resume|original|track|plan|current problem)\b',answer))
@@ -1747,7 +1801,14 @@ class Conversation:
             # A running starting-point check: is the open problem one of its questions, still unanswered, and which skill comes next?
             diag,target=self._diagnostic(state,mode)
             awaiting=bool(diag) and bool(state.get('episode_id')) and (state.get('why') or {}).get('episode_id')==state.get('episode_id') and not state.get('problem_started')
+            # Asking for help on a check question leaves the check: its questions are answered without help, and a
+            # tutor told not to teach could not answer the request. The check is closed and this turn is ordinary tutoring.
+            leaving_check=awaiting and help_request
+            if leaving_check:diag,target,awaiting=None,None,False
             following=(diag['skills'][diag['index']+1] if diag['index']+1<len(diag['skills']) else None) if awaiting else target
+            # Between two check questions: the last one was answered and nothing else has been opened since.
+            between_checks=bool(diag) and not awaiting and ((state.get('why') or {}).get('episode_id')==state.get('episode_id')
+                or not state.get('current_problem') or state.get('problem_status')!='open')
             explicit_new_problem=bool(re.search(r"\b(?:(?:new|next|different|another)\s+(?:problem|question|exercise)|here(?:'s| is)\s+(?:a|the|my)\s+(?:new\s+)?(?:problem|question|exercise|homework))\b",navigation,re.I))
             input_data={'course':ctx['course'],'daily_goal':row['goal'],'daily_scope':row['scope'],'mode':mode,
                 'plan':row['plan'],'checkpoint':state,'recent_messages':messages,'learner_message':learner_text,
@@ -1807,7 +1868,8 @@ class Conversation:
                     if claimed and claimed!=current and claimed!=generated and claimed not in learner_text and not (plan_request and claimed in parked):
                         raise AIUnavailable('An unverified replacement problem was proposed.')
                     # The next question of a starting-point check follows an answer whatever its outcome: the check does not teach.
-                    diag_next=bool(diag and following and generated and proposed.get('detour_action')!='start' and (not awaiting or proposed.get('intent')=='answer'))
+                    # Only then: a problem the tutor writes after the learner has gone on to other work is not a check question.
+                    diag_next=bool(diag and following and generated and proposed.get('detour_action')!='start' and (awaiting and proposed.get('intent')=='answer' or between_checks))
                     if generated and current and state.get('problem_status')=='open' and generated!=current and proposed.get('detour_action')!='start' and not (plan_request or independent_request or diag_next or proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete'):
                         raise AIUnavailable('The current problem must be preserved before starting another.')
                     # The learner's established Math 290 case: k=y is already
@@ -1919,10 +1981,14 @@ class Conversation:
                     if 'not compared with their unread content' not in visible:visible+='\n\nSome saved materials are not fully reviewed; this problem was not compared with their unread content.'
                 episode=c.execute('SELECT * FROM chat_episodes WHERE id=?',(st.get('episode_id'),)).fetchone() if st.get('episode_id') else None
                 offer=None;checking=self._diagnostic(st,mode)[0]
+                if checking and leaving_check:
+                    checking['closed']=True;checking=None;st['uncued']=False
+                    visible+='\n\n'+CHECK_CLOSED+' It ended because you asked for help; start it again from the tools menu whenever you like.'
                 if episode:
                     ep=dict(episode);help_list=json.loads(ep['assistance']);revisions=json.loads(ep['revisions'])
                     if help_request:help_list.append({'kind':'learner_request','created':now})
-                    if re.search(r'\b(?:copied|following (?:a|the) pattern)\b',learner_text,re.I):
+                    copied=bool(re.search(r'\b(?:copied|following (?:a|the) pattern)\b',learner_text,re.I))
+                    if copied:
                         ep['independent']=0;ep['review_due']=None
                     if intent=='answer':
                         first=not ep['first_answer']
@@ -1946,6 +2012,10 @@ class Conversation:
                             tainted=ep['id'] in st.get('deferred_tainted_episodes',[])
                             independent=bool(ep['novelty_verified'] and snapshot and not changed and not help_list and correctness=='correct' and complete and not deferred_now and not tainted)
                             ep['independent']=int(independent)
+                            # The same facts without the grade: was this first answer given unaided on a task verified as new? The ledger
+                            # needs that for a wrong answer too, or its evidence would be chosen by outcome and could only ever rise.
+                            unaided=bool(ep['novelty_verified'] and snapshot and not changed and not help_list and not deferred_now and not tainted and not copied and mode!='HOMEWORK')
+                            math_evidence.note_unaided(c,ep['id'],unaided,now)
                             if independent and challenge_check:
                                 c.execute('INSERT OR REPLACE INTO chat_challenge_checks VALUES (?,?,?,?)',
                                     (ep['id'],1,dumps(challenge_check),now))
@@ -1970,10 +2040,10 @@ class Conversation:
                                 (ep['id'],specific['goal_id'],specific['requirement_index'],specific['requirement'],1))
                             # Ledger row for the first answer only, in this transaction; a revision never adds one.
                             math_evidence.record_chat_episode(c,course_id=row['course_id'],episode={**ep,'assistance':help_list},specific=specific,
-                                dimensions=dimensions if first else None,mode=mode,grader_model=getattr(self.pro,'model',None),
+                                dimensions=dimensions if first else None,mode=mode,grader_model=getattr(self.pro,'model',None),unaided=None,
                                 challenge_verified=bool(c.execute('SELECT 1 FROM chat_challenge_checks WHERE episode_id=? AND verified=1',(ep['id'],)).fetchone()))
                     if assistance!='none':help_list.append({'kind':assistance,'created':now,'after_response':intent=='answer'})
-                    if episode['independent'] and not ep['independent']:
+                    if episode['independent'] and not ep['independent'] or copied and not (intent=='answer' and first):
                         # The episode stopped being independent after its first answer was recorded; the ledger follows it.
                         math_evidence.downgrade(c,'chat_episode',ep['id'],'later identified as not independent')
                     c.execute('UPDATE chat_episodes SET first_answer=?,revisions=?,assistance=?,outcome=?,independent=?,answered=?,review_due=?,skill=? WHERE id=?',
@@ -2000,6 +2070,9 @@ class Conversation:
                     st.setdefault('parked_problems',[]).append(parked)
                     st.update({'current_problem':'','problem_status':'none','episode_id':None,'context_id':uid('context_'),
                                'last_justified':'','next_obstacle':'','detour':None,'problem_started':False})
+                    if self._diagnostic(st,mode)[0] and not proposed.get('_diagnostic_next'):
+                        # Setting the check's question aside for other work leaves the check; later problems are ordinary ones.
+                        st['diagnostic']['closed']=True;st['uncued']=False
                 detour=proposed.get('detour_action');returned_from_detour=False
                 if generic_detour_move:
                     parent=st['detour'];topic=parent.get('topic','')
@@ -2070,11 +2143,13 @@ class Conversation:
                     # The same tentative error on a second problem: offer the existing short lesson, and let the learner choose.
                     st['detour']={'phase':'proposed','parent_problem':st.get('current_problem',''),'parent_status':st.get('problem_status','none'),'parent_context_id':st.get('context_id'),
                         'parent_episode_id':st.get('episode_id'),'last_justified':st.get('last_justified',''),'parent_obstacle':st.get('next_obstacle',''),
-                        'topic':offer['topic'],'reported_gap':'A similar difficulty (%s) was tentatively found on %d different problems.'%(offer['tag'],offer['problems']),'problem':''}
+                        'topic':offer['topic'],'reported_gap':'A similar difficulty (%s) was tentatively found on %d different problems.'%(offer['tag'],offer['problems']),'problem':'','offered':True}
                     st.setdefault('repeated_error_offered',[]).append(offer['tag'])
                     visible+='\n\nA similar difficulty has come up on %d different problems: %s. That reading is tentative. We can pause for a short lesson and a practice check on it, then return here. Would you like to do that?'%(offer['problems'],offer['topic'])
                 new_goal=text_field(proposed.get('plan_goal',''),6000) if isinstance(proposed.get('plan_goal',''),str) else ''
-                if plan_request and new_goal:live['goal']=new_goal
+                if plan_request and new_goal:
+                    live['goal']=new_goal
+                    if isinstance(st.get('diagnostic'),dict):st['diagnostic']['closed']=True      # a new goal ends a running check
                 if dumps(plan)!=old_plan or plan_request and new_goal:
                     c.execute('INSERT INTO chat_plan_revisions VALUES (?,?,?,?,?)',(uid('plan_'),sid,dumps(plan),learner_text[:6000],now))
                 st['pending']=None

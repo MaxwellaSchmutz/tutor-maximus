@@ -213,7 +213,13 @@ class Workers:
                 probes.append({"family": item["family"], "outcome": "pass" if correct else "fail", "error_tag": self.miss_tag(error) if not correct else "", "fresh": bool(eligible), "unaided": not bool(attempt["assisted"]), "verified": bool(item["verified"])})
             # The suspicion is the error that first raised this gap; a probe failing for a different reason needs review.
             raised = json.loads(gap["sources"])
-            status = prerequisite_status(self.miss_tag(raised[0].get("error") if raised else ""), [Probe(**p) for p in probes])
+            hypothesis = self.miss_tag(raised[0].get("error") if raised else "")
+            # Probe rounds use recognition items, whose checkers report no cause: such a miss carries the general tag and cannot
+            # be "a different reason". Only a probe graded with a specific tag can disagree with the suspicion. The substitution is
+            # made as the stored probes are read, so a gap that already holds untagged misses is judged the same way.
+            judged = [Probe(**{**p, "error_tag": hypothesis if p.get("outcome") == "fail" and p.get("error_tag") in ("", "unsupported_step") else p.get("error_tag", "")})
+                      for p in probes]
+            status = prerequisite_status(hypothesis, judged)
             c.execute("UPDATE gaps SET probes=?,status=? WHERE id=?", (dumps(probes), status, gap["id"]))
             if status == "repair_prerequisite" and gap["status"] != "repair_prerequisite":
                 # One active dependency block; merge subsequent observations instead of recursing.

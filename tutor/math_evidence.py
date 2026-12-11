@@ -8,7 +8,8 @@ ids, from the older stores alone.
 
 Condition, family, level and grader are assigned here from application state. A model
 supplies only a per-dimension {result, quote}, and validate_dimensions() discards any
-part of that it cannot check.
+part of that it cannot check. The task family of a generated question is the digest of
+its own wording (task_family), never the label the generating model gave it.
 """
 import json
 import sqlite3
@@ -39,10 +40,15 @@ FINDINGS = """CREATE TABLE IF NOT EXISTS chat_episode_findings(
   alternatives TEXT, status TEXT, created REAL, dimensions TEXT)"""
 
 
+UNAIDED = """CREATE TABLE IF NOT EXISTS chat_episode_unaided(
+  episode_id TEXT PRIMARY KEY, unaided INTEGER NOT NULL, created REAL)"""
+
+
 def ensure_schema(db):
     """Additive only. db is a DbLike or an open connection."""
     ledger.ensure_schema(db)
     db.execute(FINDINGS)
+    db.execute(UNAIDED)
 
 
 # --- what a grader may say -------------------------------------------------
@@ -163,6 +169,18 @@ def _grader(verdict):
     return verdict.get("grader") if verdict.get("grader") in ledger.GRADERS else "ai_single"
 
 
+def task_family(question):
+    """The task family of a generated question: 'q:' plus the digest of its canonical wording, or None.
+
+    The question generator also returns a 'family' label, but a model's label can name a whole
+    topic (every question on it would then count once) or differ between two copies of one task
+    (each would count). The fingerprint is computed by the application when the question is
+    saved, so the same question asked again is one family and a different question is another.
+    """
+    fingerprint = (question or {}).get("fingerprint")
+    return "q:" + str(fingerprint) if fingerprint else None
+
+
 def _goal_condition(independent, homework, helps):
     return "independent_unfamiliar" if independent else "homework" if homework else "assisted" if helps else "guided"
 
@@ -174,7 +192,7 @@ def record_goal_observation(c, *, course_id, goal_id, attempt, question, verdict
     phase = saved[0] if saved else question.get("goal_phase")
     outcome = _verdict_outcome(verdict)
     return _write(c, source="goal_observation", source_id=attempt["id"], course_id=course_id, skill_id=goal_id,
-                  family=question.get("family"), outcome=outcome, condition=_goal_condition(independent, homework, helps),
+                  family=task_family(question), outcome=outcome, condition=_goal_condition(independent, homework, helps),
                   phase=phase, level="standard", grader=_grader(verdict), grader_model=grader_model,
                   created=saved[1] if saved else attempt.get("created"), quote=verdict.get("broken_quote") if outcome == "gap" else "",
                   reason=verdict.get("error_tag") if outcome == "gap" else "", dimensions=verdict.get("dimensions"))
@@ -199,10 +217,40 @@ def _helps_before(assistance, answered):
         not h.get("after_response") and (answered is None or (h.get("created") or 0) <= answered))]
 
 
-def record_chat_episode(c, *, course_id, episode, specific, dimensions, challenge_verified, mode, grader_model):
+def note_unaided(c, episode_id, unaided, now=None):
+    """Save, once, whether an episode's first answer was given unaided on a task verified as new.
+
+    chat_episodes.independent also requires the answer to be correct, so it cannot say this
+    for a wrong answer. The fact is decided when the answer arrives (the novelty comparison
+    is made then) and is kept here because chat_episodes itself is never altered.
+    """
+    c.execute(UNAIDED)
+    c.execute("INSERT OR IGNORE INTO chat_episode_unaided VALUES (?,?,?)", (episode_id, int(bool(unaided)), time.time() if now is None else now))
+
+
+def _unaided(c, episode, mode):
+    """The saved fact, or for an episode answered before it was kept, the nearest rule the stored row allows:
+    the task was verified as new, it was not homework, and no help came before the first answer."""
+    try:
+        saved = _row(c, "SELECT unaided FROM chat_episode_unaided WHERE episode_id=?", (episode["id"],))
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        saved = None
+    if saved is not None:
+        return bool(saved[0])
+    return bool(episode.get("novelty_verified") and mode != "HOMEWORK"
+                and not _helps_before(episode.get("assistance"), episode.get("answered")))
+
+
+def record_chat_episode(c, *, course_id, episode, specific, dimensions, challenge_verified, mode, grader_model, unaided=None):
     """One observation for an episode's first answer, on the requirement it was mapped to. No row when unmapped.
 
     dimensions=None means the first answer was graded earlier: its saved verdicts are read back.
+    The condition is decided from facts known before grading. A first answer given unaided
+    on a task verified as new is independent evidence whether it was right or wrong;
+    chat_episodes.independent (which also requires a correct answer) still decides success.
+    unaided=None reads the saved fact (see note_unaided).
     """
     ensure_schema(c)
     outcome = CHAT_OUTCOMES.get(episode.get("outcome"))
@@ -214,7 +262,10 @@ def record_chat_episode(c, *, course_id, episode, specific, dimensions, challeng
         saved = _row(c, "SELECT dimensions FROM chat_episode_findings WHERE episode_id=? AND attempt_index=0", (episode["id"],))
         dimensions = _json(saved[0], {}) if saved else None
     independent = bool(episode.get("independent"))
-    condition = ("independent_unfamiliar" if independent else "homework" if mode == "HOMEWORK"
+    if unaided is None:
+        unaided = _unaided(c, episode, mode)
+    counted_gap = bool(unaided) and outcome == "gap" and mode != "HOMEWORK"
+    condition = ("independent_unfamiliar" if independent or counted_gap else "homework" if mode == "HOMEWORK"
                  else "assisted" if _helps_before(episode.get("assistance"), episode.get("answered")) else "independent_repeat")
     return _write(c, source="chat_episode", source_id=episode["id"], course_id=course_id, skill_id=specific["goal_id"],
                   facet=specific.get("requirement_index", ""), family="chat:" + episode["id"], outcome=outcome, condition=condition,
@@ -282,6 +333,55 @@ def _amend(c, source, source_id, kind, reason):
     return len(keys)
 
 
+def withdraw_legacy(c, families, reason):
+    """Call beside `UPDATE evidence SET eligible=0 WHERE family ...`, before it runs: the mirrored rows stop counting too.
+
+    The classic engine withdraws a task family's independent evidence when a hint card, a
+    lesson or its solution is shown. Without the matching ledger event the mirrored row
+    would go on counting as independent work.
+    """
+    families = [f for f in families if f]
+    if not families:
+        return 0
+    rows = c.execute("SELECT attempt_id FROM evidence WHERE eligible=1 AND family IN (%s)" % ",".join("?" * len(families)),
+                     tuple(families)).fetchall()
+    for row in rows:
+        downgrade(c, "legacy_evidence", row[0], reason)
+    return len(rows)
+
+
+def reconcile(c):
+    """Append a downgrade for every ledger row that still reads as independent after its own store withdrew that.
+
+    The older stores stay authoritative. A row mirrored while its attempt was independent
+    and withdrawn there afterwards (homework identified, solution retired) by code that did
+    not tell the ledger is brought into line here. Rows are never rewritten. Returns the
+    number of attempts downgraded.
+    """
+    tables, done = _tables(c), 0
+    checks = (("legacy_evidence", "evidence", "SELECT attempt_id FROM evidence WHERE eligible=0"),
+              ("comprehension", "comprehension_evidence", "SELECT attempt_id FROM comprehension_evidence WHERE independent=0"),
+              ("goal_observation", "goal_observations", "SELECT attempt_id FROM goal_observations WHERE independent=0"),
+              # a chat success needs the stored independent flag; a counted chat gap never had it
+              ("chat_episode", "chat_episodes", "SELECT id FROM chat_episodes WHERE independent=0"))
+    for source, table, sql in checks:
+        if table not in tables:
+            continue
+        withdrawn = {str(row[0]) for row in c.execute(sql).fetchall()}
+        live = {}
+        for obs_key, source_id, outcome in c.execute(
+                "SELECT obs_id,source_id,outcome FROM lm_observations WHERE source=? AND dimension='overall' "
+                "AND condition='independent_unfamiliar'", (source,)).fetchall():
+            if source_id in withdrawn and not (source == "chat_episode" and outcome != "success"):
+                live.setdefault(source_id, []).append(obs_key)
+        for source_id, keys in live.items():
+            latest = [ledger._latest_event(c, key) for key in keys]
+            if any(event is None or event[0] == "restore" for event in latest):
+                downgrade(c, source, source_id, "withdrawn in its own record; ledger brought into line")
+                done += 1
+    return done
+
+
 def void(c, source, source_id, reason):
     """Withdraw every row of one attempt (overall and channels). Rows stay; an event is appended."""
     _amend(c, source, source_id, "void", reason)
@@ -326,7 +426,9 @@ def backfill(store):
     """Mirror every row of the four older stores into the ledger. Safe to run again: existing rows are kept.
 
     Returns the number of source rows mirrored per source, plus 'added', the rows this run
-    inserted. Rows are written oldest first so each stored prior matches a replay.
+    inserted. Rows are written oldest first so each stored prior matches a replay. A row
+    already mirrored is never rewritten; when its own store has since withdrawn its
+    independence, reconcile() appends the matching event.
     """
     counts = {"goal_observation": 0, "comprehension": 0, "chat_episode": 0, "legacy_evidence": 0, "added": 0}
     with store.transaction() as c:
@@ -335,7 +437,7 @@ def backfill(store):
         jobs = []
         if {"goal_observations", "performance_goals", "study_attempts"} <= tables:
             for r in c.execute("""SELECT o.attempt_id,o.goal_id,o.phase,o.independent,o.outcome,o.assistance,o.created,g.course_id,
-                    a.verdict,a.family,q.family AS question_family,json_extract(s.state,'$.loop.homework') AS homework,s.mode
+                    a.verdict,a.family,q.family AS question_family,q.fingerprint,json_extract(s.state,'$.loop.homework') AS homework,s.mode
                     FROM goal_observations o JOIN performance_goals g ON g.id=o.goal_id
                     LEFT JOIN study_attempts a ON a.id=o.attempt_id LEFT JOIN study_questions q ON q.id=a.question_id
                     LEFT JOIN study_sessions s ON s.id=a.session_id""").fetchall():
@@ -343,21 +445,21 @@ def backfill(store):
                 outcome = OLD_OUTCOMES.get(r["outcome"], "unknown")
                 jobs.append((r["created"], "goal_observation", dict(
                     source="goal_observation", source_id=r["attempt_id"], course_id=r["course_id"], skill_id=r["goal_id"],
-                    family=r["question_family"] or r["family"], outcome=outcome,
+                    family=task_family({"fingerprint": r["fingerprint"]}), outcome=outcome,
                     condition=_goal_condition(r["independent"], r["homework"] or r["mode"] == "HOMEWORK", _json(r["assistance"], [])),
                     phase=r["phase"], level="standard", grader=_grader(verdict), grader_model=None, created=r["created"],
                     quote=verdict.get("broken_quote") if outcome == "gap" else "",
                     reason=verdict.get("error_tag") if outcome == "gap" else "", dimensions=verdict.get("dimensions"))))
         if {"comprehension_evidence", "study_attempts", "study_sessions"} <= tables:
-            for r in c.execute("""SELECT e.attempt_id,e.topic_id,e.outcome,e.independent,e.family,e.created,a.verdict,a.mode,s.course_id
+            for r in c.execute("""SELECT e.attempt_id,e.topic_id,e.outcome,e.independent,e.family,e.created,a.verdict,a.mode,s.course_id,q.fingerprint
                     FROM comprehension_evidence e JOIN study_attempts a ON a.id=e.attempt_id
-                    JOIN study_sessions s ON s.id=a.session_id""").fetchall():
+                    JOIN study_sessions s ON s.id=a.session_id LEFT JOIN study_questions q ON q.id=a.question_id""").fetchall():
                 verdict = _json(r["verdict"], {})
                 outcome = OLD_OUTCOMES.get(r["outcome"], "unknown")
                 jobs.append((r["created"], "comprehension", dict(
                     source="comprehension", source_id=r["attempt_id"], course_id=r["course_id"], skill_id=r["topic_id"],
-                    family=r["family"], outcome=outcome, condition="independent_unfamiliar" if r["independent"] else "assisted",
-                    phase=r["mode"], level="standard", grader=_grader(verdict), grader_model=None, created=r["created"],
+                    family=task_family({"fingerprint": r["fingerprint"]}), outcome=outcome,
+                    condition="independent_unfamiliar" if r["independent"] else "assisted", phase=r["mode"], level="standard", grader=_grader(verdict), grader_model=None, created=r["created"],
                     quote=verdict.get("broken_quote") if outcome == "gap" else "",
                     reason=verdict.get("error_tag") if outcome == "gap" else "", dimensions=verdict.get("dimensions"))))
         if {"chat_episodes", "chat_episode_skill"} <= tables:
@@ -389,7 +491,8 @@ def backfill(store):
                 present = added or _taken(c, source, job["source_id"])
             counts[source] += int(bool(present))
             counts["added"] += added
-        meta_set(c, BACKFILL_MARK, {"counts": counts, "at": time.time(), "rubric_version": RUBRIC_VERSION})
+        reconciled = reconcile(c)
+        meta_set(c, BACKFILL_MARK, {"counts": counts, "reconciled": reconciled, "at": time.time(), "rubric_version": RUBRIC_VERSION})
     return counts
 
 

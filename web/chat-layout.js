@@ -13,9 +13,10 @@ export function focusTimer(session,open,busy){
 }
 export function chatTools(session,locked,sealed,offline){
  const mode=session?.mode||'LEARN',exam=mode==='EXAM'&&!session?.exam?.submitted,own=['PROVE','QUIZ'].includes(mode),minimal=session?.hint_level==='minimal',off=locked||offline;
+ const checking=!!session?.diagnostic&&!session.diagnostic.finished&&mode==='LEARN';
  return '<details class="chat-tools"><summary aria-label="Tools" title="Tools">⋯</summary><div class="chat-tools-menu">'+[
  ['course-problem','','Course problem',locked||sealed],
- ['tool','diagnostic','Check where I am',off||sealed||own||exam],
+ checking?['tool','end-check','End the check',off]:['tool','diagnostic','Check where I am',off||sealed||own||exam],
  ['tool','own','Try one on my own',off||own||exam],
  ['tool','guided','Back to guided',off||mode==='LEARN'||exam],
  ['tool','hints',minimal?'Normal hints':'Minimal hints',off||sealed||exam],

@@ -1,4 +1,4 @@
-const CACHE='tutor-maximus-shell-v15';
+const CACHE='tutor-maximus-shell-v16';
 const SHELL=['/','/assets/app.js','/assets/studio.js','/assets/studio.css','/assets/chat.js','/assets/chat-layout.js','/assets/chat.css','/assets/context-uploads.js','/assets/source-practice.js','/assets/style.css','/assets/canvas.js','/assets/storage.js','/assets/qr-upload.js','/assets/qr-upload.css','/assets/vendor/qrcode-generator/qrcode.mjs','/assets/mark.svg','/assets/vendor/katex/katex.min.css','/assets/vendor/katex/katex.min.js','/assets/vendor/katex/auto-render.min.js'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
