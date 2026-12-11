@@ -90,7 +90,6 @@ Use the local checkout to workshop a change, run the tests and the demo, commit 
 - [Architecture](docs/ARCHITECTURE.md): the two applications, the shared core, model roles, the evidence ledger, readiness rules and limitations, written from the code.
 - [Reliability](docs/RELIABILITY.md): what has been validated and what is hypothetical, with the test behind each failure category.
 - [Bayesian learning](docs/BAYESIAN-LEARNING.md): the model as implemented, its assumptions, why BKT, IRT and a forgetting curve were not adopted, and the background research.
-- [System design](docs/Tutor-Maximus-System-Design.docx): an earlier design document. It predates the shared core and the model routing described above; where it differs, the three documents above are current.
 
 ## Third-party software
 

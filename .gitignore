@@ -55,7 +55,6 @@
 !/deploy/tutor-update.timer
 !/deploy/OPERATIONS.md
 !/tests/test_hosted_phone.py
-!/docs/Tutor-Maximus-System-Design.docx
 !/tests/conftest.py
 !/tests/test_model_routing.py
 !/tests/test_coredb.py
