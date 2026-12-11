@@ -11,26 +11,50 @@ export function focusTimer(session,open,busy){
  const [action,label]=actions[state]||actions.paused;
  return '<div class="chat-timer-wrap"><button class="chat-timer-trigger" data-timer-toggle data-state="'+esc(state)+'" aria-expanded="'+open+'" aria-controls="focus-timer"><span class="timer-dot"></span>Timer'+(state==='running'?'<span data-timer-mini></span>':'')+'</button><section class="chat-timer-popover" id="focus-timer" '+(open?'':'hidden')+' aria-label="Focus timer"><h2>Focus timer</h2><div class="chat-timer-value" data-timer-value>--:--</div><form id="timer-duration"><label for="focus-minutes">Minutes</label><div class="timer-duration-row"><input id="focus-minutes" data-next-minutes type="number" min="1" max="1440" value="'+Math.max(1,Math.round((Number(t.duration_seconds)||2700)/60))+'" required><button class="chat-small-button" '+(busy?'disabled':'')+'>Start</button></div></form><p>'+(state==='finish_problem'?'Time is up. Finish this problem before your break.':state==='break_ready'?'Ready for a break.':state==='on_break'?'On a break.':state==='paused'?'Paused.':'Focus time is running.')+'</p><div class="chat-timer-actions"><button class="chat-small-button" data-timer-action="'+action+'">'+label+'</button></div></section></div>';
 }
-export function chatTools(locked,sealed){
+export function chatTools(session,locked,sealed,offline){
+ const mode=session?.mode||'LEARN',exam=mode==='EXAM'&&!session?.exam?.submitted,own=['PROVE','QUIZ'].includes(mode),minimal=session?.hint_level==='minimal',off=locked||offline;
  return '<details class="chat-tools"><summary aria-label="Tools" title="Tools">⋯</summary><div class="chat-tools-menu">'+[
- ['course-problem','Course problem',locked||sealed]
- ].map(([key,label,disabled])=>'<button type="button" data-'+key+' '+(disabled?'disabled':'')+'>'+label+'</button>').join('')+'</div></details>';
+ ['course-problem','','Course problem',locked||sealed],
+ ['tool','diagnostic','Check where I am',off||sealed||own||exam],
+ ['tool','own','Try one on my own',off||own||exam],
+ ['tool','guided','Back to guided',off||mode==='LEARN'||exam],
+ ['tool','hints',minimal?'Normal hints':'Minimal hints',off||sealed||exam],
+ ['tool','homework','Homework help',off||mode==='HOMEWORK'||exam],
+ ['tool','exam','Exam',off||sealed||exam],
+ ['tool','why','Why this?',sealed||offline],
+ ['tool','map','Course map',sealed||offline]
+ ].map(([key,value,label,disabled])=>'<button type="button" data-'+key+(value?'="'+value+'"':'')+' '+(disabled?'disabled':'')+'>'+label+'</button>').join('')+'</div></details>';
 }
-export function progressIcon(level){
+export function sessionState(session){
+ if(!session||session.status!=='active')return '';
+ const d=session.diagnostic,mode=session.mode,parts=[];
+ if(d&&!d.finished&&mode==='LEARN')parts.push('Starting-point check · Question '+Number(d.position)+' of '+Number(d.of));
+ else if(mode==='EXAM')parts.push(session.exam?.submitted?'Exam submitted':'Exam');
+ else if(mode==='PROVE'||mode==='QUIZ')parts.push('On your own');
+ else if(mode==='HOMEWORK')parts.push('Homework help');
+ if(session.hint_level==='minimal'&&mode!=='EXAM')parts.push('Minimal hints');
+ return parts.length?'<span class="chat-top-state" role="status">'+esc(parts.join(' · '))+'</span>':'';
+}
+export function progressIcon(level,thin,label){
  const names=['Unassessed','Working','Practiced','Retained','Harder work complete'];
- const n=Math.max(0,Math.min(4,Number(level)||0));
- return '<span class="goal-status" data-level="'+n+'" role="img" aria-label="'+names[n]+'" title="'+names[n]+'">'+(n===4?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l5 4 4-7 4 7 5-4-2 12H5Z"/><path d="M5 22h14"/></svg>':'')+'</span>';
+ const n=Math.max(0,Math.min(4,Number(level)||0)),name=label||names[n]+(thin?' · thin evidence':'');
+ return '<span class="goal-status" data-level="'+n+'"'+(thin?' data-thin':'')+' role="img" aria-label="'+name+'" title="'+name+'">'+(n===4?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l5 4 4-7 4 7 5-4-2 12H5Z"/><path d="M5 22h14"/></svg>':'')+'</span>';
 }
-export function goalProgress(session){
+export function goalProgress(session,locked){
  const track=session?.progress?.track,waiting=session?.pending?.kind==='plan';
  const heading='<div class="goal-progress-heading"><h2>Progress</h2><span>Since your last goal</span></div>';
  if(session?.progress?.sealed)return '<aside class="chat-progress" aria-label="Learning progress">'+heading+'<p class="chat-progress-empty">Feedback opens after your independent attempt.</p></aside>';
  const goal=track?.goal||session?.goal||'Tell me your learning goal in the chat.';
  const items=Array.isArray(track?.items)?track.items:[];
- const legend=['Unassessed','Working','Practiced','Retained','Challenge'].map((name,i)=>'<span title="'+(['No assessed attempt','Learning or repairing','Correct practice; independent retention still due','Independent success and a delayed recheck','Retained skill plus independently checked harder work'][i])+'">'+progressIcon(i)+'<small>'+name+'</small></span>').join('');
- const list=items.map(item=>'<li><details class="goal-topic" data-goal-id="'+esc(item.id)+'"><summary>'+progressIcon(item.level)+'<span>'+esc(item.title)+'</span></summary><ul>'+item.requirements.map(req=>'<li>'+progressIcon(req.level)+'<div><p>'+esc(req.text)+'</p>'+(req.note?'<small>'+esc(req.note)+'</small>':'')+'</div></li>').join('')+'</ul></details></li>').join('');
- const parked=session?.plan?.parking_lot||[];
- return '<aside class="chat-progress" aria-label="Learning progress">'+heading+'<p class="chat-goal" title="'+esc(goal)+'">'+esc(goal)+'</p><div class="goal-legend" aria-label="Progress stages">'+legend+'</div>'+(waiting?'<p class="chat-progress-empty" role="status">Updating your goal…</p>':'')+(items.length?'<ol class="goal-topic-list">'+list+'</ol>':'<p class="chat-progress-empty">Your goal’s skills will appear here as the plan is prepared.</p>')+(parked.length?'<details class="goal-parking"><summary>For later</summary>'+parked.map(p=>'<p>'+esc(typeof p==='string'?p:p.title||p.topic||'Deferred material')+'</p>').join('')+'</details>':'')+'</aside>';
+ const legend=['Unassessed','Working','Practiced','Retained','Challenge'].map((name,i)=>'<span title="'+(['No assessed attempt','Learning or repairing','Correct practice; independent retention still due','Independent success and a delayed recheck','Retained skill plus independently checked harder work'][i])+'">'+progressIcon(i)+'<small>'+name+'</small></span>').join('')+'<span title="One independent observation so far; a single result could change the picture">'+progressIcon(1,true,'Thin evidence')+'<small>Thin evidence</small></span>';
+ // One muted evidence line per requirement, in words. No percentage is shown here.
+ const requirement=req=>{const thin=req.confidence==='thin',unseen=req.estimate&&req.confidence==='none'&&!Number(req.level);return '<li>'+progressIcon(req.level,thin)+'<div><p>'+esc(req.text)+'</p>'+(req.note&&!unseen?'<small>'+esc(req.note)+'</small>':'')+(req.estimate?'<small class="goal-evidence">'+esc(req.estimate)+'</small>':'')+'</div></li>';};
+ const list=items.map(item=>'<li><details class="goal-topic" data-goal-id="'+esc(item.id)+'"><summary>'+progressIcon(item.level,item.requirements.length>0&&item.requirements.every(req=>req.confidence==='thin'))+'<span>'+esc(item.title)+'</span></summary><ul>'+item.requirements.map(requirement).join('')+'</ul></details></li>').join('');
+ const due=Array.isArray(session?.progress?.due_reviews)?session.progress.due_reviews:[];
+ const review=due.length&&session?.status==='active'?'<section class="goal-review" aria-label="Review due"><p><strong>Review due</strong>'+esc(due[0].label)+(due.length>1?' <span>and '+(due.length-1)+' more</span>':'')+'</p><small>A check without help, at least a day after your last one, shows whether it stuck.</small><button type="button" class="chat-small-button" data-start-review="'+esc(due[0].label)+'" '+(locked?'disabled':'')+'>Start review</button></section>':'';
+ const parked=session?.plan?.parking_lot||[],problems=Array.isArray(session?.parked_problems)?session.parked_problems:[],canResume=['LEARN','HOMEWORK'].includes(session?.mode)&&session?.status==='active';
+ const later=parked.length||problems.length?'<details class="goal-parking"'+(problems.length?' open':'')+'><summary>For later'+(problems.length?' ('+problems.length+' saved '+(problems.length===1?'problem':'problems')+')':'')+'</summary>'+problems.map(p=>'<div class="goal-parked"><p>'+esc(p.problem)+'</p>'+(canResume?'<button type="button" class="chat-small-button" data-resume-parked="'+Number(p.number)+'" aria-label="Resume parked problem '+Number(p.number)+'" '+(locked?'disabled':'')+'>Resume</button>':'')+'</div>').join('')+parked.map(p=>'<p>'+esc(typeof p==='string'?p:p.title||p.topic||'Deferred material')+'</p>').join('')+'</details>':'';
+ return '<aside class="chat-progress" aria-label="Learning progress">'+heading+'<p class="chat-goal" title="'+esc(goal)+'">'+esc(goal)+'</p>'+review+'<div class="goal-legend" aria-label="Progress stages">'+legend+'</div>'+(waiting?'<p class="chat-progress-empty" role="status">Updating your goal…</p>':'')+(items.length?'<ol class="goal-topic-list">'+list+'</ol>':'<p class="chat-progress-empty">Your goal’s skills will appear here as the plan is prepared.</p>')+later+'</aside>';
 }
 export function contextReport(session){
  const report=session?.progress?.context_report;
