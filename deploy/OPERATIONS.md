@@ -81,7 +81,7 @@ This revision adds tables and changes no existing table. Its first start does mo
 Steps, in order:
 
 1. On the development machine, run the full offline suite and `python scripts/demo.py --scenario all`. Both must pass. Record the counts in README.md.
-2. If the model settings changed since the last live check, run `python tests/live_vision_model.py` once with the real key and note whether the image was accepted. The script is kept in the owner's checkout and is not part of the suite.
+2. If the model settings changed since the last live check, run `python tests/live_vision_model.py` once with the real key and note whether the image was accepted. The script is tracked and is not collected by pytest.
 3. On the server, back up /opt/tutor/data and /opt/tutor/python-data as above, and check the model lines in both env files.
 4. Fast-forward main to the reviewed revision and push. Nothing on the server runs the tests, so main must only receive a revision that passed step 1.
 5. Watch the release and confirm both services answer:
@@ -95,13 +95,19 @@ curl -fsS http://127.0.0.1:8766/state > /dev/null && echo python-ok
 
 6. Open each workspace once, confirm the saved work is where it was left, and open "Why this?" in the proof tutor to confirm the learner model answers.
 
-Rolling back with `git revert` remains valid: the older code ignores the added tables and its own tables were not altered. Restore from the backup only if data was damaged.
+Rolling back with `git revert` remains valid for the proof tutor: the older code ignores the added tables and its own tables were not altered.
+
+For the Python tutor the table is unchanged too, but the older release reads its latest `turns` row differently: it serves entrance task number (row count) for the first four rows and after that unpacks the latest row's `practice`. Rows written by this release keep that entry in every row (the next entrance task, the generated exercise, or an empty placeholder while an exercise is pending), so the older `/state`, which is the container health check, answers on them. Two differences remain after such a rollback and neither loses a row: if a syntax drill or an unaided recheck was interleaved before the fourth row, the older release picks the entrance task by row count and so skips or repeats one; and a placeholder row shows an exercise with an empty prompt until one answer is submitted. If either matters, restore the Python tutor's pre-upgrade backup instead and accept losing the turns since. Restore the proof tutor from backup only if data was damaged.
 
 Work done while the older code is deployed goes only to the older tables. When the newer code is released again, the Python tutor copies those turns into the ledger at its next start. The proof tutor does not: its copy runs once, guarded by the marker. Run it again by hand after such a window. It adds only the rows that are missing and prints counts, never content:
 
 ~~~sh
-sudo docker compose -p tutor -f /opt/tutor/repo/deploy/ec2.yaml exec math python -c "from tutor import config, math_evidence; from tutor.db import Store; print(math_evidence.backfill(Store(config.DATA)))"
+sudo docker compose -p tutor -f /opt/tutor/repo/deploy/ec2.yaml exec math python -c "from tutor import config, math_evidence; from tutor.db import Store; print(math_evidence.backfill(Store(config.DATA, recover=False)))"
 ~~~
+
+`recover=False` matters: this command runs inside the live container, and opening the store with its default crash recovery would mark the running server's own queued and running jobs as interrupted. The same backfill also brings the ledger into line with the older tables where an attempt's independence was withdrawn there without a ledger event. It appends events and rewrites nothing.
+
+`scripts/ingest_course.py` writes to the same store as the proof tutor and calls the model. Stop the containers before running it against /opt/tutor/data. It opens the store without crash recovery, so a running server's work is not marked interrupted, but two processes mapping the same sources is not supported.
 
 ## Read-only checks on the server
 

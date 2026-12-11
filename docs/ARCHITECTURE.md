@@ -56,13 +56,19 @@ The engines that existed before the core are unchanged in what they decide:
 | `GET /state` | the current exercise, the six skill estimates, the saved draft and hints. Never calls the model. It is the container health check. |
 | `POST /answer` | grades one turn and saves it with its ledger rows in one transaction, then tries to generate the next exercise |
 | `POST /draft` | saves the unsent plan and code for the open turn |
-| `POST /hint` | one hint from the model; the turn is then recorded as assisted whatever the checkbox says |
+| `POST /hint` | one hint from the model, worded for the mode (a single pointer in hints mode, the next step in guided mode); refused with 409 in independent and exam mode. The turn is then recorded as assisted whatever the checkbox says |
 | `POST /practice` | generates the next exercise when the earlier attempt failed to; it never grades again |
 | `GET /explain`, `GET /graph` | the core's explanation and the seeded skill graph |
 
 Learner code is parsed with Python's `ast` module (`tutor/codecheck.py`). It is never compiled, imported or executed. The parser decides the "Python syntax" factor before the model is asked, and the model's opinion on that factor is not used. For the other factors a model verdict is kept only if its quote is a literal substring of the plan or the code; otherwise the factor is recorded as `unknown`. `codecheck.veto` lowers a claimed success when the syntax tree lacks the construct (no self-call for recursion, no assignment to `self` for object state, no loop for iteration). A veto can lower a verdict and can never raise one.
 
-Modes are guided, hints, independent, homework and exam. Homework turns and helped turns are stored and never counted. Exam mode stores the feedback and withholds it until the next turn.
+Modes are guided, hints, independent, homework and exam. Homework turns and helped turns are stored and never counted. Exam mode stores the feedback and withholds it until the next attempt is submitted. While it is withheld, `/state` shows nothing derived from that turn: the skill estimates and due reviews are computed without it, `/explain` answers `{"sealed": true}`, and the next exercise is chosen from the evidence before the turn, on a different skill, never as a drill or recheck of it. The verdict therefore does not show through the title, the reason or the next task. A syntax gap found in an exam turn starts no immediate drill; it is in the ledger and the ordinary rules pick it up afterwards.
+
+A syntax drill is about one construct. Text that parses without it (a single assignment on a `def` header drill) is recorded as `unknown`, not as a counted success. A skill whose attempts keep not counting, because every answer used a hint or could not be graded, is set aside for one selection after two such turns in a row, so practice moves to another skill and comes back.
+
+Every saved turn carries a three-part `practice` entry (the next entrance task, the generated exercise, or a placeholder while one is pending), because the release before the shared core reads that entry from the latest row. See the rollback note in `deploy/OPERATIONS.md`.
+
+The page has no login of its own. A POST whose `Origin` is not the page's own origin is refused. Started as `python asia_tutor.py` it serves loopback host names only (`ASIA_ALLOWED_HOSTS` adds others), which stops a page on another site from reaching it by pointing its own name at 127.0.0.1. Behind the deployment's proxy the host check is off and the proxy's site name and password apply.
 
 ## Model roles and routing
 
@@ -101,7 +107,11 @@ A course with no spec is built from its materials by a background job (`POST /ap
 3. `validate`: enums are checked; every cited page must be a real page of that course or the row is `unsupported`; a prerequisite no node matches becomes a `missing_prerequisite` stub with an issue; nodes read only from unconfirmed images are `uncertain`; a cycle is rejected. Definitions with the same label from different sources are compared by a second model call, and anything other than "consistent" opens a `contradiction` issue. That check fails closed: if the model is unavailable the issue stays open.
 4. `practice`: `learning.py` takes skills and goals from the graph's skill nodes.
 
-Answer keys, learner work and material set aside are never read by the builder, so their text cannot reach a node, an edge or an issue. A build is skipped when the fingerprint of its inputs is unchanged. `scripts/ingest_course.py` runs the same pipeline for a folder on disk.
+Answer keys, learner work and material set aside are never read by the builder, so their text cannot reach a node, an edge or an issue of a new build. Material can also be set aside after a build. Its nodes are then still stored until the next build, so the proof tutor reads the graph through a filter (`kgraph.hide_pages`): a node, link or issue that rests only on set-aside pages is not shown, not assessed and not named to the model, and a goal taken from such a node is left out of the tutor's context. Taking the material back in restores it at once. Deleting an upload retires its nodes, blanks the summaries that cited it, resolves the open issues that quoted it and drops the cached model answers that mention it.
+
+A build is skipped when the fingerprint of its inputs is unchanged. A prepare job waits for source maps as long as they keep making progress and fails only after 15 minutes without any. A course that already has skills of its own from before it had a map keeps that skill map: the graph is still built, but no second skill set or goals are added beside the earlier ones.
+
+`scripts/ingest_course.py` runs the same pipeline for a folder on disk. Run it with the tutor stopped. It opens the store without the server's crash recovery, so it cannot mark the server's jobs, uploads or maps as interrupted. A manifest entry that matches no file stops the run, and a file already saved under another source type is refused until the earlier copy is removed.
 
 ### The evidence ledger
 
@@ -118,10 +128,14 @@ Application code assigns the condition. The model never does.
 |---|---|
 | Python tutor | `homework` in homework mode; `assisted` if the help box is ticked or a hint was served; `independent_repeat` if the prompt or the code matches an earlier turn; otherwise `independent_unfamiliar` |
 | Goal loop | `independent_unfamiliar` when the loop's own rule says the attempt was independent; else `homework`, `assisted` (help was given) or `guided` |
-| Chat | `independent_unfamiliar` when the episode's stored independent flag is set; else `homework`, `assisted` or `independent_repeat` |
+| Chat | `independent_unfamiliar` for a first answer given unaided on a task verified as new, whether it was right or wrong; else `homework`, `assisted` (help came before the answer) or `independent_repeat` (the task was not verified as new, or the answer was later said to be copied) |
 | Topic session, classic workspace | `independent_unfamiliar` or `assisted` |
 
-The Math 290 engines keep their own stores (`goal_observations`, `comprehension_evidence`, `chat_episodes`, `evidence`), which stay authoritative for their own rules. `math_evidence.py` writes the matching ledger rows on the same connection, so they commit or roll back together. `math_evidence.backfill` rebuilds the same rows with the same ids from the older stores. It runs once, on the first start, guarded by a marker; running it again adds only missing rows. The Python tutor copies any saved turn that has no ledger rows each time it starts.
+The chat condition is decided from facts known before grading. `chat_episodes.independent` also requires a correct answer, so on its own it would let only successes count; the unaided fact is therefore saved separately when the answer arrives (`chat_episode_unaided`, an added table). For an episode answered before that table existed, a backfill uses the nearest rule the stored row allows: the task was verified as new, it was not homework, and no help came before the first answer.
+
+The task family of a generated question is the digest of its own wording (`study_questions.fingerprint`, as `q:<digest>`), not the label the generating model gave it. The same question answered again is one family; two different questions the model labelled alike are two.
+
+The Math 290 engines keep their own stores (`goal_observations`, `comprehension_evidence`, `chat_episodes`, `evidence`), which stay authoritative for their own rules. When one of them withdraws an attempt's independence afterwards (homework identified, work said to be copied, a hint card opened or solutions retired in the classic workspace), the same transaction appends a `downgrade_assisted` event, so the ledger row stops counting too. `math_evidence.py` writes the matching ledger rows on the same connection, so they commit or roll back together. `math_evidence.backfill` rebuilds the same rows with the same ids from the older stores. It runs once, on the first start, guarded by a marker; running it again adds only missing rows and appends a downgrade for any row whose own store has since withdrawn its independence. The Python tutor copies any saved turn that has no ledger rows each time it starts.
 
 Graders may return a verdict per dimension. A verdict is kept only when its quote is a literal substring of the learner's text; otherwise that dimension is `unknown`. This is what lets the applications tell "the reasoning is right and a written step is missing" from "the reasoning is wrong".
 
@@ -141,7 +155,7 @@ Graders may return a verdict per dimension. A verdict is kept only when its quot
 6. `practice`: the skill with the lowest lower bound among those not ready.
 7. `none`.
 
-Only active skill nodes are candidates. Skills the goal loop has blocked, and retired or stub nodes, are never chosen. The "last attempt" is the newest dated row on a skill the selector can pick; the copy of a goal attempt that is mirrored onto its topic is not a newer attempt.
+Only active skill nodes are candidates. Skills the goal loop has blocked, and retired or stub nodes, are never chosen. A review date held by the goal loop counts as due until the ledger has a counted result dated on or after it and a later review of its own; after that the replayed schedule is followed, since the goal loop's date only moves in its own workspace. The "last attempt" is the newest dated row on a skill the selector can pick; the copy of a goal attempt that is mirrored onto its topic is not a newer attempt.
 
 ### Explanations
 
@@ -162,7 +176,9 @@ The core adds a stricter advisory rule, `readiness-1` (`learner_model.readiness`
 - The chat context sent to the model carries the selector's recommendation, open tentative hypotheses, a repeated error tag when one has appeared on two different problems, and compact evidence cards. The model is told to prefer the recommendation when the learner has not chosen what to do, to treat every hypothesis as tentative, and never to tell the learner that a skill is mastered or ready because of them.
 - `POST .../mode` switches mode or sets `hint_level` to `minimal` or `normal`. The hint level is a state flag, not a mode. A mode command is an application control: it is never recorded as an answer, and during a starting-point check it leaves the open question unanswered.
 - "Resume parked problem N" restores a saved problem exactly, without a model call.
-- A starting-point check ends when its questions are answered. The learner can also leave it by asking for help (the question then stops counting as independent) or by setting a new goal.
+- A starting-point check ends when its questions are answered. The learner can also leave it: "End the check" in the tools menu (or a message such as "stop the check") closes it without a model call and saves its open question under For later; asking for help on a check question, setting its question aside for other work, or setting a new goal closes it too. After that the tutor's problems are ordinary ones. A problem is treated as the next check question only directly after the previous one was answered.
+- The "Start review" control asks for one problem without help on the due skill. It parks the open problem first, like "Try one on my own".
+- When the same tentative error appears on a second problem, the tutor's reply ends with an offer of a short lesson. Only a short, plain yes or no is read as a reply to that offer. Any other message withdraws the offer and is handled as the ordinary message it is, so an answer to the tutor's question is graded.
 
 ## Storage rules
 
@@ -180,8 +196,8 @@ The core adds a stricter advisory rule, `readiness-1` (`learner_model.readiness`
 ## Privacy
 
 - `.env`, `data/`, `290/`, `Asias_class/` and `example/` are never committed. The repository's `.gitignore` is an allowlist.
-- `tests/conftest.py` points `TUTOR_DATA_DIR`, `TUTOR_ENV_FILE` and `ASIA_TUTOR_DB` at a scratch directory and empties the API key before anything imports `tutor`. A test asserts the real data files were not created or changed.
-- `TUTOR_EXAMPLE_DIR` names the folder from which the proof tutor imports a supplied Math 290 history once (default `./example`). The demo points it at an empty folder.
+- `tests/conftest.py` points `TUTOR_DATA_DIR`, `TUTOR_ENV_FILE`, `ASIA_TUTOR_DB` and `TUTOR_EXAMPLE_DIR` at a scratch directory and empties the API key before anything imports `tutor`. A test asserts the real data files were not created or changed and that no supplied history is imported.
+- `TUTOR_EXAMPLE_DIR` names the folder from which the proof tutor imports a supplied Math 290 history once (default `./example`). The tests and the demo point it at an empty folder; only a run with `TUTOR_REAL_DATA_TESTS=1` reads the real one.
 - Prompts in tracked source address the learners by first name. This is an owner decision.
 
 ## Limitations
@@ -189,10 +205,14 @@ The core adds a stricter advisory rule, `readiness-1` (`learner_model.readiness`
 - Single learner. There is no account model and no per-learner separation of evidence.
 - Most grades are produced by a model. They are stored as provisional observations, and nothing in the code can verify them except the Python parser and the literal-quote checks.
 - The estimates are uncalibrated. No fitted parameter exists anywhere in the model.
-- In chat, an answer is flagged independent only when it was judged correct, so chat evidence can raise an estimate and cannot lower it. Gaps are counted from the goal loop and from the Python tutor.
+- A chat answer reaches the ledger only when it was matched to a course requirement, and only its first answer does; revisions add no row. A wrong first answer counts as a gap only when it was unaided on a task verified as new, and that gap rests on a single model grade.
+- `readiness-1` looks at recent outcomes, not at the mean: two counted successes in two task families with the latest outcome a success read `ready_to_advance` unless the last six outcomes reverse twice. A run of gaps followed by two successes is therefore ready at a low mean. The explanation shows both.
+- The application-enforced handling of a sound answer with a missing written step (fixed wording, no prerequisite probe, a fresh unaided task) exists in the goal loop, which is opened from the earlier workspace (`/?classic=1`). In the default chat the same answer is recorded with its per-dimension verdicts and a tentative finding, and the reply and the follow-up are the model's.
 - Under selector rule 5, practice is not recommended for a course until every unblocked skill has one counted observation. On Math 290 that is 35 skills.
 - A graph built from uploads is machine-made and unreviewed. The course map says so, and its issues list what was flagged; an unflagged error is still possible.
 - The Python tutor has no upload path. A graph built with `scripts/ingest_course.py` lands in the proof tutor's workspace, not in the Python tutor's `/graph`.
-- Starting a review from the progress panel sends an ordinary chat message; the model, not the application, writes the review question.
+- Starting a review from the progress panel asks for one unaided problem on the due skill; the model, not the application, writes the review question and is not forced to choose that skill.
 - Opening a cited page from the course map counts as reading that page, as it does in the source viewer.
-- In the goal loop, an unaided question left open keeps adding elapsed time to the goal's work budget, and suspending a study session marks the open question interrupted so its answer is not treated as independent.
+- In the goal loop, time on an open question is charged to the goal's work budget up to 30 minutes without an event; a longer stretch is treated as an absence and charged nothing, so thinking for longer than that on one question is undercounted. Suspending a study session marks the open question interrupted so its answer is not treated as independent.
+- The Python tutor's guided and hints modes differ only in how a hint is worded; neither changes grading.
+- A goal or classic-workspace skill row taken from a course-map node stays in its own table after the node is retired or its material is set aside. The chat leaves such goals out of its context; the earlier workspace still lists them until the course is prepared again.

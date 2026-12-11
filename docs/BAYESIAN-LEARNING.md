@@ -20,7 +20,7 @@ Each ledger observation has a weight of 0 or 1. The first matching rule decides:
 4. an observation of the same task family has already been counted for this skill and dimension: 0
 5. otherwise: 1
 
-The fields these rules read (condition, family, outcome) are set by application code, never by a model's opinion of the learner. Rule 4 is a cap on correlated evidence: a resubmission or a near copy of a task adds nothing.
+The fields these rules read (condition, family, outcome) are set by application code, never by a model's opinion of the learner. The family of a generated proof-tutor question is the digest of its own wording, not the label its generator returned. The condition is decided from facts known before grading: an unaided first answer on a task verified as new counts whether it was right or wrong, because counting only the right ones would let an estimate rise and never fall. Rule 4 is a cap on correlated evidence: a resubmission or a near copy of a task adds nothing.
 
 ### The posterior and its interval
 
@@ -47,7 +47,7 @@ No difficulty parameter exists. Counted outcomes are tallied by level (`entrance
 
 ### The delayed estimate of retention
 
-A counted observation is "delayed" when it comes at least one day (86,400 seconds) after the previous counted observation of the same skill and dimension. Delayed outcomes feed a second Beta, also from a Beta(1,1) prior, kept apart from the main one. The retention label follows the latest delayed outcome: `untested` when there is none, `demonstrated` after a delayed success, `gap_observed` after a delayed gap.
+A counted observation is "delayed" when an earlier counted success exists for the same skill and dimension and it comes at least one day (86,400 seconds) after the previous counted observation. Before a first success nothing can have been retained, so a success a day after a gap is a first success and not a delayed check. Delayed outcomes feed a second Beta, also from a Beta(1,1) prior, kept apart from the main one. The retention label follows the latest delayed outcome: `untested` when there is none, `demonstrated` after a delayed success, `gap_observed` after a delayed gap.
 
 The main mean is never lowered because time has passed. Elapsed time is reported as `staleness_days` and acts only through the review schedule.
 
@@ -56,7 +56,7 @@ The main mean is never lowered because time has passed. Elapsed time is reported
 The interval is a deterministic rule replayed from the same counted observations:
 
 - The first counted success sets the interval to 1 day and the review due one day later.
-- A delayed counted success sets the interval to min(30, max(3, 2 × interval)) days and the review due that many days later. Successive delayed successes therefore give 1, 3, 6, 12, 24, 30, 30.
+- A delayed counted success on or after the day the review was due sets the interval to min(30, max(3, 2 × interval)) days and the review due that many days later. Successive reviews passed when due therefore give 1, 3, 6, 12, 24, 30, 30. A delayed success before the due date still counts for retention and leaves the schedule as it was: passing early shows nothing about a longer gap, so daily successes give 1, 3, 3, 3, 6, 6 and not a 30-day interval after a week.
 - A counted success that is not delayed leaves the interval as it was.
 - A counted gap after an earlier success halves the interval (never below 1) and sets the review due one day later.
 
@@ -78,7 +78,8 @@ The code carries these as `learner_model.ASSUMPTIONS` and returns them with ever
 - Uncertain or missing grades and disputed observations add nothing.
 - Counted observations are weighted equally. No item difficulty, slip, guess or forgetting parameter is fitted.
 - Most grades come from an AI grader and are provisional observations, not verified facts.
-- Retention is judged only from counted checks at least one day after the previous counted one.
+- Retention is judged only from counted checks that follow an earlier counted success and come at least one day after the previous counted result.
+- The review interval grows only when a delayed check is passed on or after the day it was due.
 - The 95% range reflects how little evidence there is. It does not include grading error.
 
 Three further assumptions are built into the Beta-binomial form itself. Counted outcomes are treated as exchangeable given θ, so order does not change the mean. θ is treated as fixed over the history, although the whole purpose of practice is to change it. And task families are treated as comparable. Each is a simplification, and each is a reason to read the range as a floor on the real uncertainty.
