@@ -66,12 +66,28 @@ def ready(est, channels=None):
             and not any((c or {}).get("last_outcome") == "gap" for c in (channels or {}).values()))
 
 
+def gate_due(est, gate):
+    """The course gate's review time, or None once the ledger has overtaken it.
+
+    A gate's date only moves inside the course's own workspace. When a counted independent
+    result for the skill is dated at or after that time and the replayed schedule has a
+    later review of its own, the check the gate was waiting for has happened: the replayed
+    schedule is followed and the gate's date is no longer a review that is due.
+    """
+    due = (gate or {}).get("due") or None
+    review = ((est or {}).get("review") or {}).get("due")
+    verified = (est or {}).get("last_verified")
+    if due and review and verified and verified >= due and review > due:
+        return None
+    return due
+
+
 def _inputs(est, gate=None):
     est = est or {}
     due = (est.get("review") or {}).get("due")
-    gate_due = (gate or {}).get("due") or None
+    gated = gate_due(est, gate)
     out = {key: est.get(key) for key in ("mean", "lo", "hi", "successes", "gaps", "evidence", "stability", "retention", "last_outcome")}
-    out.update(n_effective=_n(est), due=due if due is not None else gate_due, gate_due=gate_due,
+    out.update(n_effective=_n(est), due=due if due is not None else gated, gate_due=gated,
                interval_days=(est.get("review") or {}).get("interval_days"))
     return out
 
@@ -125,7 +141,7 @@ def choose(g, estimates, now, *, gates=None, last=None, exclude=()):
     due = []
     for sid in free:
         sources = ((((_est(estimates, sid) or {}).get("review") or {}).get("due"), "review schedule"),
-                   ((gates.get(sid) or {}).get("due"), "course gate"))
+                   (gate_due(_est(estimates, sid), gates.get(sid)), "course gate"))
         times = [(t, source) for t, source in sources if t and 0 < t <= now]     # 0 or None: nothing scheduled
         if times:
             due.append((min(times)[0], order[sid], sid, min(times)[1]))

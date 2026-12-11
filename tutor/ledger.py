@@ -3,7 +3,8 @@
 One row per (source, source_id, skill, dimension, facet). Rows are never updated or
 deleted; a dispute is an lm_events row applied when the ledger is read. The same two
 tables live in the Math 290 workspace file and in the Python tutor's file, never shared.
-Condition, family, level and grader are assigned by application code, not by a model.
+Condition, family, level and grader are assigned by application code, not by a model
+(a generated question's family is the digest of its own wording, see math_evidence.task_family).
 """
 import json
 import sqlite3
@@ -110,17 +111,20 @@ def _json(value):
     return None if value is None else value if isinstance(value, str) else dumps(value)
 
 
-def record(c, obs, *, now=None):
+def record(c, obs, *, now=None, history=None):
     """Insert one observation on the caller's connection. False when obs_id is already present.
 
     The stored prior is the estimate over the rows already present for the same course,
     skill and dimension, so it is the prediction made before this observation counted.
+    history, when given, is the caller's own copy of exactly those rows (as observations()
+    returns them, in ledger order); a bulk backfill passes it so a long history is not
+    read again for every insert.
     """
     key = _check(obs)
     if c.execute("SELECT 1 FROM lm_observations WHERE obs_id=?", (key,)).fetchone():
         return False
     now = time.time() if now is None else now
-    before = learner_model.estimate(observations(c, obs.course_id, obs.skill_id, obs.dimension),
+    before = learner_model.estimate(observations(c, obs.course_id, obs.skill_id, obs.dimension) if history is None else history,
                                     now if obs.created is None else obs.created)
     prior = {"mean": before["mean"], "lo": before["lo"], "hi": before["hi"],
              "n_effective": before["n_effective"], "model_version": learner_model.MODEL_VERSION}

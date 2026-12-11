@@ -235,6 +235,41 @@ def test_early_success_does_not_extend_the_interval_and_gap_before_success_sets_
     assert uncounted["review"]["interval_days"] == 1 and uncounted["retention"] == "untested"
 
 
+def test_a_first_success_after_a_gap_is_not_a_delayed_check_because_nothing_had_been_retained():
+    # fail on day 0, pass twice on day 2 in two families: nothing was known on day 0, so nothing was retained
+    rows = [ob(0, "gap", t=T0), ob(1, t=T0 + 2 * DAY), ob(2, t=T0 + 2 * DAY + 60)]
+    first = lm.estimate(rows[:2], T0)
+    assert (first["retention"], first["delayed"]["n"]) == ("untested", 0)
+    assert first["review"] == {"due": T0 + 3 * DAY, "interval_days": 1, "reason": "first independent success; recheck after 1 day"}
+    est = lm.estimate(rows, T0)
+    assert (est["retention"], est["delayed"]["n"], est["successes"]) == ("untested", 0, 2)
+    ready = lm.readiness(est)
+    assert ready["state"] == "ready_to_advance" and "latest delayed check was a success" not in ready["met"]
+    # the recheck a day after the first success is the first delayed check
+    later = lm.estimate(rows + [ob(3, t=T0 + 3 * DAY + 60)], T0)
+    assert (later["retention"], later["delayed"]["n"], lm.readiness(later)["state"]) == ("demonstrated", 1, "retained")
+    # two gaps a day apart with no success say nothing about retention either
+    none = lm.estimate([ob(0, "gap", t=T0), ob(1, "gap", t=T0 + 2 * DAY)], T0)
+    assert (none["retention"], none["delayed"]["n"], none["successes"]) == ("untested", 0, 0)
+    # a gap a day after a success is still a failed delayed check
+    lost = lm.estimate([ob(0, t=T0), ob(1, "gap", t=T0 + 2 * DAY)], T0)
+    assert (lost["retention"], lost["delayed"]["n"]) == ("gap_observed", 1)
+
+
+def test_a_delayed_success_before_the_due_date_counts_for_retention_but_does_not_stretch_the_schedule():
+    # daily successes: the longest gap ever survived is one day, so the recheck must not drift out to 30 days
+    rows, seen, dues = [], [], []
+    for day in range(6):
+        rows.append(ob(day, t=T0 + day * DAY))
+        review = lm.estimate(rows, T0)["review"]
+        seen.append(review["interval_days"])
+        dues.append(round((review["due"] - T0) / DAY))
+    assert seen == [1, 3, 3, 3, 6, 6]
+    assert dues == [1, 4, 4, 4, 10, 10]
+    est = lm.estimate(rows, T0)
+    assert est["retention"] == "demonstrated" and est["delayed"]["n"] == 5      # each still counts as a delayed check
+
+
 # ---- robustness -------------------------------------------------------------------------
 
 def test_rows_without_a_timestamp_are_tolerated_and_sort_first():

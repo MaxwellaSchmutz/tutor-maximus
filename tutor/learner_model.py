@@ -29,7 +29,8 @@ ASSUMPTIONS = (
     "Uncertain or missing grades and disputed observations add nothing in either direction.",
     "Counted observations are weighted equally: no item difficulty, slip, guess or forgetting parameter is fitted.",
     "Most grades come from an AI grader and are provisional observations, not verified facts.",
-    "Retention is judged only from counted checks at least one day after the previous counted one.",
+    "Retention is judged only from counted checks that follow an earlier counted success and come at least one day after the previous counted result.",
+    "The review interval grows only when a delayed check is passed on or after the day it was due; an early success leaves the schedule as it was.",
     "The 95% range is an equal-tailed Beta interval; it reflects how little evidence there is, not grading error.",
 )
 
@@ -159,7 +160,8 @@ def estimate(observations, now, *, skill_id=None, dimension=None):
                 tallies["%s_%s" % (kind, outcome)] += 1
             continue
         good = outcome == "success"
-        delayed = t is not None and last_verified is not None and t >= last_verified + DELAY_SECONDS
+        # Nothing can have been retained before a first success: a check is delayed only once one exists.
+        delayed = bool(successes) and t is not None and last_verified is not None and t >= last_verified + DELAY_SECONDS
         counted.add(_g(o, "family"))
         outcomes.append(outcome)
         level = _g(o, "level") or "standard"
@@ -176,7 +178,8 @@ def estimate(observations, now, *, skill_id=None, dimension=None):
             if not successes:
                 interval, due = 1, None if t is None else t + 86400
                 review_reason = "first independent success; recheck after 1 day"
-            elif delayed:
+            elif delayed and (due is None or t >= due):
+                # Passing a check before it was due shows nothing about a longer gap, so the schedule stays.
                 interval = min(MAX_INTERVAL_DAYS, max(3, 2 * interval))
                 due = t + interval * 86400
                 review_reason = "delayed check passed; next recheck in %d days" % interval

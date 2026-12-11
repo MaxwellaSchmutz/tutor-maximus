@@ -38,7 +38,7 @@ TEXT = {
 }
 CONDITIONS = {
     "independent_unfamiliar": "independent attempt on a new task",
-    "independent_repeat": "repeat attempt",
+    "independent_repeat": "attempt on a repeated task or one not verified as new",
     "assisted": "attempt with help",
     "guided": "guided attempt",
     "homework": "homework attempt",
@@ -114,7 +114,7 @@ def _uncertain(node, est):
         if est.get("stability") == "inconsistent":
             out.append(f"Recent results switch between success and gap ({_plural(est.get('reversals') or 0, 'reversal')}).")
         if est.get("retention") == "untested" and n:
-            out.append("Retention is untested: no check has happened at least a day after an earlier verified result.")
+            out.append("Retention is untested: no check has followed an earlier counted success by at least a day.")
         elif est.get("retention") == "gap_observed":
             out.append("The latest delayed check showed a gap, so earlier successes may not have lasted.")
         ai, graded = (graders.get("ai_single") or 0) + (graders.get("ai_double") or 0), sum(v or 0 for v in graders.values())

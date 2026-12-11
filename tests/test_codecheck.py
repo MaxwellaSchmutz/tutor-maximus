@@ -97,3 +97,38 @@ def test_veto_never_applies_to_other_skills_unparsed_code_or_missing_facts():
     assert veto("py.recursion", facts("def f(x) return 1"), {"py.recursion": True}) is None     # the parser error is its own observation
     assert veto("py.recursion", None) is None and veto("py.recursion", {}) is None
     assert veto("py.recursion", facts("# nothing yet"), {"py.recursion": True}) == "unknown"     # no code shows nothing either way
+
+
+@pytest.mark.parametrize("code,names", [
+    # the function is handed to map instead of being called by name
+    ("def leaf_count(tree):\n    if isinstance(tree, int):\n        return 1\n    return sum(map(leaf_count, tree))\n", ["leaf_count"]),
+    # a method calls the same method on its children, not on self
+    ("class Node:\n    def __init__(self, kids):\n        self.kids = kids\n    def size(self):\n        return 1 + sum(k.size() for k in self.kids)\n", ["size"]),
+    ("import functools\ndef depth(t):\n    return 0 if isinstance(t, int) else 1 + functools.reduce(max, map(depth, t), 0)\n", ["depth"]),
+    ("def walk(t):\n    step = walk\n    return [step(c) for c in t] if isinstance(t, list) else t\n", ["walk"]),
+])
+def test_recursion_through_a_passed_name_or_another_objects_method_is_not_vetoed(code, names):
+    f = facts(code)
+    assert f["self_calls"] == names
+    assert veto("py.recursion", f, {"py.recursion": True}) is None and veto("py.recursion", f) is None
+
+
+def test_code_that_never_refers_to_its_own_name_is_still_a_required_recursion_gap():
+    iterative = facts("def leaf_count(tree):\n    total = 0\n    stack = [tree]\n    while stack:\n        t = stack.pop()\n"
+                      "        if isinstance(t, int):\n            total += 1\n        else:\n            stack.extend(t)\n    return total\n")
+    assert iterative["self_calls"] == [] and veto("py.recursion", iterative, {"py.recursion": True}) == "gap"
+    other = facts("class Node:\n    def size(self):\n        return len(self.kids)\n")       # reads an attribute, calls nothing of its own
+    assert other["self_calls"] == [] and veto("py.recursion", other, {"py.recursion": True}) == "gap"
+
+
+def test_shows_construct_checks_the_tree_for_what_a_syntax_drill_was_about():
+    shows = codecheck.shows_construct
+    assign, function, loop = facts("x = 1\n"), facts("def area(w, h):\n    return w * h\n"), facts("for i in range(3):\n    print(i)\n")
+    assert facts("if x:\n    pass\n")["blocks"] == 1 and loop["blocks"] == 1 and assign["blocks"] == 0
+    assert facts("ys = [x for x in xs]\n")["blocks"] == 0                      # a comprehension has no block colon
+    assert (shows("def_header", assign), shows("def_header", function), shows("def_header", facts("class A:\n    pass\n"))) == (False, True, True)
+    assert (shows("block_colon", assign), shows("block_colon", function), shows("block_colon", loop)) == (False, False, True)
+    assert (shows("indentation", assign), shows("indentation", function), shows("indentation", loop)) == (False, True, True)
+    for tag in ("bracket", "string", "other", None):                           # nothing structural to require
+        assert shows(tag, assign) is None
+    assert shows("def_header", facts("def f(x) return 1")) is None and shows("def_header", None) is None

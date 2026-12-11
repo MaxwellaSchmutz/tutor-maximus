@@ -3,7 +3,9 @@
 Learner code is parsed, never compiled, imported or executed. parse() says whether the
 text is Python and tags the construct where the parser stopped; facts() lists what the
 syntax tree contains; veto() says when those facts contradict a grader's 'success'.
-A veto can only lower a verdict. Nothing here can raise one.
+A veto can only lower a verdict. Nothing here can raise one. Where the tree cannot rule a
+construct out (a function that refers to its own name in any way may be recursive), the
+facts say it is present, so the grader's verdict stands.
 """
 import ast
 import re
@@ -20,6 +22,7 @@ CONSTRUCT = {
 CONVERSIONS = ("int", "float", "str", "bool", "list", "tuple", "set", "dict")
 HEADER = re.compile(r"\s*(async\s+def|def|class)\b")
 BLOCK = re.compile(r"\s*(if|elif|else|for|while|try|except|finally|with|match|case|async\s+for|async\s+with)\b")
+BLOCKS = (ast.If, ast.Try, ast.With, ast.AsyncWith, ast.Match) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
 VETOED = ("py.recursion", "py.object_state", "py.iteration")
 ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
 
@@ -58,10 +61,6 @@ def parse(code):
     return {"ok": True, "error": None}
 
 
-def _calls(node):
-    return [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-
-
 def _self_assigned(function):
     """True when a method assigns to an attribute of its first parameter (self.count = ..., self.count += ...)."""
     args = function.args.posonlyargs + function.args.args
@@ -80,7 +79,7 @@ def _self_assigned(function):
 def facts(code):
     """What the syntax tree contains. 'parsed' is False (and every list empty) when the text is not Python."""
     out = {"parsed": False, "statements": 0, "defs": [], "classes": [], "self_calls": [], "loops": 0,
-           "self_attr_assign": [], "conversions": []}
+           "self_attr_assign": [], "conversions": [], "blocks": 0}
     try:
         tree = _tree(code)
     except ERRORS:
@@ -91,18 +90,23 @@ def facts(code):
     for node in ast.walk(tree):
         if isinstance(node, functions):
             out["defs"].append(node.name)
-            for call in _calls(node):
-                f = call.func
-                if isinstance(f, ast.Name):
-                    called.setdefault(node.name, set()).add(f.id)
-                elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls"):
-                    called.setdefault(node.name, set()).add(f.attr)
+            # Every way the body can reach a function counts as a possible call: a direct call, the name passed
+            # as a value (map(leaf_count, tree)), a method on self or cls, or a same-named method on another
+            # object (child.size() inside size). Missing one would turn correct recursion into a counted gap.
+            for n in ast.walk(node):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                    called.setdefault(node.name, set()).add(n.id)
+                elif isinstance(n, ast.Attribute) and (n.attr == node.name or isinstance(n.value, ast.Name) and n.value.id in ("self", "cls")):
+                    called.setdefault(node.name, set()).add(n.attr)
         elif isinstance(node, ast.ClassDef):
             out["classes"].append(node.name)
             if any(isinstance(item, functions) and _self_assigned(item) for item in node.body):
                 out["self_attr_assign"].append(node.name)
         elif isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             out["loops"] += 1
+            out["blocks"] += isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+        elif isinstance(node, BLOCKS):
+            out["blocks"] += 1
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in CONVERSIONS:
             if node.func.id not in out["conversions"]:
                 out["conversions"].append(node.func.id)
@@ -144,3 +148,22 @@ def veto_reason(skill_id, verdict):
             "py.iteration": "the submitted Python has no loop or comprehension"}.get(skill_id, "the construct is absent")
     return ("Checked from the code: %s, which this task required." if verdict == "gap"
             else "Checked from the code: %s, so this answer does not show the skill.") % what
+
+
+def shows_construct(tag, facts):
+    """Whether parsed code contains the construct a syntax drill was about. None when the tag names nothing checkable.
+
+    def_header: a def or class. block_colon: an if, for, while, try, with or match block.
+    indentation: any of those. Brackets, strings and 'other' have no structural requirement,
+    so the parser's verdict stands.
+    """
+    if not facts or not facts.get("parsed"):
+        return None
+    headers = bool(facts.get("defs") or facts.get("classes"))
+    if tag == "def_header":
+        return headers
+    if tag == "block_colon":
+        return bool(facts.get("blocks"))
+    if tag == "indentation":
+        return bool(headers or facts.get("blocks"))
+    return None

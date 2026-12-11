@@ -101,6 +101,25 @@ def test_rule_2_stays_on_the_same_skill_when_the_course_has_no_single_notation_s
         assert (d["skill_id"], d["rule"], d["detail"]["channel"], d["detail"]["tag"]) == (target, "notation_drill", "notation", "missing_declaration")
 
 
+def test_a_gate_review_date_is_followed_until_the_ledger_has_a_later_check_and_schedule_of_its_own():
+    gate = {C: dict(blocked=False, status="ready", due=NOW - 2 * DAY)}
+    others = (est(A, **READY), est(B, **READY))
+    # the fixture dates the last counted result at NOW - DAY, after the gate's date, and the replayed recheck is 3 days out
+    overtaken = est(C, due=NOW + 3 * DAY, interval=3, **READY)
+    assert selector.gate_due(overtaken, gate[C]) is None
+    d = choose(three(), table(*others, overtaken), NOW, gates=gate)
+    assert d["rule"] == "none"
+    assert choose(three(), table(*others, dict(overtaken, review=dict(due=NOW - 60, interval_days=3, reason=""))), NOW, gates=gate)["detail"]["source"] == "review schedule"
+    # still followed: the last counted result is older than the gate's date ...
+    older = dict(overtaken, last_verified=NOW - 3 * DAY)
+    assert selector.gate_due(older, gate[C]) == NOW - 2 * DAY
+    d = choose(three(), table(*others, older), NOW, gates=gate)
+    assert (d["rule"], d["skill_id"], d["detail"]["source"], d["inputs"]["gate_due"]) == ("delayed_review", C, "course gate", NOW - 2 * DAY)
+    # ... or the ledger has no schedule of its own (no counted success), or no estimate at all
+    assert selector.gate_due(est(C, gaps=1), gate[C]) == NOW - 2 * DAY and selector.gate_due(None, gate[C]) == NOW - 2 * DAY
+    assert selector.gate_due(overtaken, dict(blocked=False, status="unassessed", due=0)) is None and selector.gate_due(overtaken, None) is None
+
+
 def test_rule_3_earliest_due_review_wins_and_a_gate_due_counts():
     estimates = table(est(A, due=NOW - DAY, interval=3, **READY), est(B, due=NOW - 3 * DAY, interval=1, **READY),
                       est(C, due=NOW + DAY, interval=3, **READY))
