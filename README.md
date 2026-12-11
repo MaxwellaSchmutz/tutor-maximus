@@ -2,11 +2,22 @@
 
 Tutor Maximus is a personal study workspace for proof writing and introductory Python. Its purpose is to help a learner solve unfamiliar problems independently and revisit those skills after a delay. The proof tutor follows a saved line of reasoning. The Python tutor reads a learner’s pseudocode and Python separately so a missing colon can be addressed while preserving a correct algorithm.
 
+It is built for one learner. It records graded attempts, estimates from them how often the learner succeeds without help on a new task, and uses that estimate to choose practice. It has not been shown to improve learning: no learning outcome has been measured and the estimates are uncalibrated. [What has and has not been validated](docs/RELIABILITY.md).
+
 ## How the tutors work
 
-The proof tutor supports guided learning, independent proofs, quizzes, timed exams and homework hints. It records the original answer, assistance, revisions and later attempts. A learner can attach a photo, confirm the transcription, write on a sketchpad, or return to an unfinished proof.
+The proof tutor supports guided learning, independent proofs, quizzes, timed exams and homework hints. It records the original answer, assistance, revisions and later attempts. A learner can attach a photo, confirm the transcription, write on a sketchpad, or return to an unfinished proof. A new course can be built from uploaded files: the application maps the materials, builds a course map of skills, definitions and prerequisites with page references, and lists what it could not support or found contradictory.
 
-The Python tutor opens with four short, open-note tasks covering conversion, iteration, object state and recursion. A Python parser identifies syntax errors. DeepSeek reviews the submitted plan and code against specific factors. A Beta-binomial estimate summarizes reviewed independent observations for each factor. Adaptive practice follows the assessment. These estimates measure performance on the observed tasks. Predicting exam readiness requires evidence on held-out questions and delayed transfer.
+The Python tutor opens with four short, open-note tasks covering conversion, iteration, object state and recursion. A Python parser decides syntax; the code is parsed and never run. The model reviews the plan and the code against specific factors, and a verdict is kept only when it quotes the learner’s actual text.
+
+Both tutors write every graded attempt to an append-only evidence ledger and share one learner model:
+
+- An observation counts only when it was independent work on a task family not counted before. Helped, guided, homework and repeated work is recorded and adds nothing. Uncertain grades add nothing.
+- Each skill has a Beta estimate from a uniform prior, shown as a 95% range with the number of observations behind it. Below three counted observations the interface says “not enough evidence yet” and shows no point value.
+- Retention is a separate tally that moves only when a check at least a day later is graded. A deterministic rule sets the next review: 1, 3, 6, 12, 24, then 30 days, halved after a failed delayed check.
+- The next exercise is chosen by ordered rules, and both tutors can explain the choice: why this question, what counted and what did not, what is uncertain, and why a skill is or is not ready.
+
+These estimates describe performance on the observed tasks. They are a provisional aid to planning practice and not a prediction of exam performance. AI grades are fallible observations. [The model, its assumptions and what was left out](docs/BAYESIAN-LEARNING.md).
 
 ## Run locally
 
@@ -27,24 +38,59 @@ python app.py
 python asia_tutor.py
 ~~~
 
-The public tests exercise the provider adapter and secure phone uploads.
+Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127.0.0.1:8766. A fresh installation creates its own databases. Add authorized study materials through the proof tutor’s interface.
+
+## Model routing
+
+Every model role uses `deepseek-v4-pro` by default, with thinking disabled. Four settings exist, and each of the last three falls back to the first when unset or blank.
+
+| Variable | Role |
+| --- | --- |
+| `DEEPSEEK_MODEL` | default for every role, and the Python tutor |
+| `DEEPSEEK_COORDINATOR_MODEL` | planning, tutoring replies, course-map building |
+| `DEEPSEEK_FLASH_MODEL` | auxiliary checks and source structuring |
+| `DEEPSEEK_VISION_MODEL` | every call that attaches an image |
+
+Image input on `deepseek-v4-pro` was confirmed by one live call with a synthetic image. If a model you configure rejects images, set `DEEPSEEK_VISION_MODEL` to one that accepts them.
+
+## Tests and the offline demo
+
+Neither needs an API key or a network connection. Both use a scripted fake model and a scratch directory; `tests/conftest.py` points every data path away from your own data before anything is imported.
 
 ~~~sh
 python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
+python scripts/demo.py --scenario all
 ~~~
 
-Open the proof tutor at http://127.0.0.1:8765 and the Python tutor at http://127.0.0.1:8766. A fresh installation creates its own databases. Add authorized study materials through the proof tutor’s interface.
+The tests cover the provider adapter and model routing, secure phone uploads, the evidence ledger and learner model, the selector and explanations, the course map and its extraction, both tutors’ evidence rules and HTTP routes, backup, and isolation of the two tutors’ records. Time in them is simulated.
+
+FULL-SUITE RESULT: not yet recorded for this revision. The release step runs the full suite and replaces this line with its counts.
+
+The demo walks both tutors through five scripted scenarios and asserts each end state: a proof with sound reasoning and an undeclared variable; a sound plan with a broken `def` line; a course built from two uploaded files; a return after a restart and a simulated day; and both tutors explaining themselves. On this revision a full run passes 91 scenario assertions and 4 isolation checks. The learner in the demo is the script and every grade is a fixture, so a passing run shows what the application does with a given grade. It is not evidence that anyone learned anything. `--scenario A` (or B to E) runs one scenario with the ones it continues, `--json OUT` writes the report, and `--serve` starts both applications on loopback with the fake model for a manual look.
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `python scripts/demo.py [--scenario A\|B\|C\|D\|E\|all] [--json OUT] [--keep] [--serve [--ports 8765,8766]]` | the offline walkthrough |
+| `python scripts/eval_predictions.py DATABASE [--course ID]` | scores the learner model’s predictions against simple baselines. Opens the file read-only and prints aggregates only; reports `insufficient_data` below 20 scored predictions |
+| `python scripts/ingest_course.py --data DIR --course ID --folder PATH [--roles manifest.json] [--title T] [--timeout S]` | indexes a folder of course files, maps them and builds the course map in DIR/workspace.sqlite3. Calls the model |
+| `python scripts/backup.py SOURCE DESTINATION` | copies a data directory: the proof tutor’s two databases, files and import profiles, and the Python tutor’s database, whichever are present. Run with the app stopped |
+| `python scripts/prepare_source_maps.py`, `python scripts/index_reserved_sources.py` | operator maintenance of source maps and reserved coursework |
 
 ## Production and maintenance
 
 The proof tutor and Python tutor share a dedicated EC2 t3.micro. [Proof workspace](https://tutor.rexmaximus.click/) | [Python workspace](https://tutor.rexmaximus.click/asia/) | [Authenticated course materials](https://tutor.rexmaximus.click/asia/materials/). Caddy terminates HTTPS. The two tutors keep their own SQLite state. Course materials, confirmed readings, learner responses, deployment credentials and provider secrets belong in private storage.
 
-Use the local checkout to workshop a change, run the public tests with python -m pytest tests -q, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work.
+Use the local checkout to workshop a change, run the tests and the demo, commit the reviewed source and push to main. The EC2 timer deploys a new main revision and records it after both services pass their health checks; there is no test gate on the server, so main must only receive a revision that passed locally. [Release and recovery procedures](deploy/OPERATIONS.md). Persistent application data lives outside the Git checkout. A source update must preserve the learner’s work: new tables are added, existing tables are not altered and learner rows are not deleted.
 
-The project research covers likelihoods, learning transitions, forgetting, calibration and validation. [Bayesian learning research](docs/BAYESIAN-LEARNING.md).
+## Documents
 
-The architecture document describes the two workspaces, request lifecycle, evidence contracts, failure behavior and operating assumptions. [System design](docs/Tutor-Maximus-System-Design.docx).
+- [Architecture](docs/ARCHITECTURE.md): the two applications, the shared core, model roles, the evidence ledger, readiness rules and limitations, written from the code.
+- [Reliability](docs/RELIABILITY.md): what has been validated and what is hypothetical, with the test behind each failure category.
+- [Bayesian learning](docs/BAYESIAN-LEARNING.md): the model as implemented, its assumptions, why BKT, IRT and a forgetting curve were not adopted, and the background research.
+- [System design](docs/Tutor-Maximus-System-Design.docx): an earlier design document. It predates the shared core and the model routing described above; where it differs, the three documents above are current.
 
 ## Third-party software
 

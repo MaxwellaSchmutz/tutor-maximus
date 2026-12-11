@@ -77,3 +77,4 @@
 !/scripts/eval_predictions.py
 !/docs/ARCHITECTURE.md
 !/docs/RELIABILITY.md
+!/tests/test_backup.py

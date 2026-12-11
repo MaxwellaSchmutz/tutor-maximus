@@ -2,15 +2,106 @@
 
 The Python tutor needs to choose what to ask next when a learner can design an algorithm but has difficulty expressing it in Python. The proof tutor needs evidence of independent transfer and retention. Both decisions benefit from a prediction with a clearly defined outcome and an inspectable record of the work behind it.
 
-## What the deployed code can estimate
+## What the code estimates
 
-In the Python tutor, `posterior` in [asia_tutor.py](../asia_tutor.py) starts each of six factors with one success and one failure as prior counts. Unassisted turns add one count for a factor graded success or gap. Unknown and assisted observations add zero. The displayed count excludes the prior. The practice selector orders factors by posterior mean, then by number of observations. Four fixed initial exercises provide a small sample across the factors. Submitted code is parsed and the model reviews the plan and implementation. A parse result establishes a syntax fact. It leaves runtime values, algorithm correctness and handling of edge cases open.
+Both tutors use one model, `beta-1`, in [tutor/learner_model.py](../tutor/learner_model.py). Its only input is the append-only evidence ledger ([tutor/ledger.py](../tutor/ledger.py)). Nothing is stored: every estimate is recomputed by replaying the ledger, so the same rows always give the same numbers.
 
-For a particular skill define θ as the chance of an unaided successful first response on a fresh, comparable task under an agreed reference-material policy. A Beta(a,b) prior and s successes and f failures give Beta(a+s,b+f), because the binary likelihood contributes θ^s(1−θ)^f. The predictive mean for one comparable trial is (a+s)/(a+b+s+f). The model assumes exchangeable responses conditional on θ and a fixed underlying ability across this history. Generalizing across new difficulty levels, unfamiliar representations or elapsed time requires additional assumptions. The app's observed score also incorporates grader error and its chosen task mix.
+### The quantity
 
-With Beta(1,1), one correct pseudocode plan gives algorithm Beta(2,1), mean 0.667, and an equal-tailed 95% interval of roughly [0.158,0.987]. A missing colon on that attempt gives syntax Beta(1,2), mean 0.333, interval roughly [0.013,0.842]. Unobserved recursion stays at its prior. This worked example is synthetic. A credible interval describes uncertainty about θ conditional on the model. Reporting sample size and whether the evidence was from a fresh item gives the learner more context than displaying a percentage alone.
+For one skill, and separately for each of four dimensions of that skill (conceptual, procedural, notation, communication), let θ be the chance that the learner succeeds on a first attempt, without help, at a task of a family not seen before. The model's belief about θ is a Beta distribution.
 
-The Math 290 [progress report](../tutor/goal_report.py) uses evidence rules. It distinguishes assisted practice, later independent unfamiliar success, and success on harder work. A verified fresh repeat separated by at least 24 hours is a product criterion for retention. The probability model can prioritize the next task while those rules continue to govern displayed mastery. Neither application has supplied a calibrated prediction of an exam score.
+### The weight rule
+
+Each ledger observation has a weight of 0 or 1. The first matching rule decides:
+
+1. disputed or voided: 0
+2. the outcome is `unknown` (not assessed, or the grade was uncertain): 0
+3. the condition is anything other than `independent_unfamiliar` (assisted, guided, homework, or a repeat): 0
+4. an observation of the same task family has already been counted for this skill and dimension: 0
+5. otherwise: 1
+
+The fields these rules read (condition, family, outcome) are set by application code, never by a model's opinion of the learner. Rule 4 is a cap on correlated evidence: a resubmission or a near copy of a task adds nothing.
+
+### The posterior and its interval
+
+The prior is Beta(1,1), uniform on [0,1]. With s counted successes and g counted gaps the posterior is Beta(1+s, 1+g), with mean (1+s)/(2+s+g). The reported range is the exact equal-tailed 95% interval: the 2.5% and 97.5% quantiles of that Beta, computed from the regularized incomplete beta function (a continued fraction, inverted by bisection; standard library only).
+
+| Counted evidence | Posterior | Mean | 95% interval |
+| --- | --- | --- | --- |
+| none | Beta(1,1) | 0.500 | 0.025 to 0.975 |
+| 1 success | Beta(2,1) | 0.667 | 0.158 to 0.987 |
+| 1 gap | Beta(1,2) | 0.333 | 0.013 to 0.842 |
+| 3 successes | Beta(4,1) | 0.800 | 0.398 to 0.994 |
+| 2 successes, 1 gap | Beta(3,2) | 0.600 | 0.194 to 0.932 |
+| 6 successes | Beta(7,1) | 0.875 | 0.590 to 0.996 |
+
+These rows are arithmetic, not data. They show how wide the range stays: after three unaided successes in three different task families the lower bound is still below 0.4. For that reason the interface shows "not enough evidence yet" and no point value below three counted observations. The evidence label is `none` at 0 counted observations, `thin` at 1 or 2, `moderate` at 3 to 5 and `established` from 6.
+
+### Stability
+
+Stability is reported separately from the width of the interval, because the two answer different questions. Among the last six counted outcomes, a reversal is a success followed by a gap or a gap followed by a success. The label is `insufficient` below three counted observations, `inconsistent` with at least four counted observations and at least two reversals, and `consistent` otherwise. Alternating results and a long run of successes can have similar means; only one of them is stable.
+
+### Difficulty
+
+No difficulty parameter exists. Counted outcomes are tallied by level (`entrance`, `standard`, `harder`) and by grader kind, and the tallies are reported beside the estimate. They do not change it.
+
+### The delayed estimate of retention
+
+A counted observation is "delayed" when it comes at least one day (86,400 seconds) after the previous counted observation of the same skill and dimension. Delayed outcomes feed a second Beta, also from a Beta(1,1) prior, kept apart from the main one. The retention label follows the latest delayed outcome: `untested` when there is none, `demonstrated` after a delayed success, `gap_observed` after a delayed gap.
+
+The main mean is never lowered because time has passed. Elapsed time is reported as `staleness_days` and acts only through the review schedule.
+
+### The review interval
+
+The interval is a deterministic rule replayed from the same counted observations:
+
+- The first counted success sets the interval to 1 day and the review due one day later.
+- A delayed counted success sets the interval to min(30, max(3, 2 × interval)) days and the review due that many days later. Successive delayed successes therefore give 1, 3, 6, 12, 24, 30, 30.
+- A counted success that is not delayed leaves the interval as it was.
+- A counted gap after an earlier success halves the interval (never below 1) and sets the review due one day later.
+
+The goal loop keeps its own schedule in `goal_model` with the same doubling and halving, and chat episodes keep theirs. The progress panel lists a review as due when any of the three says so.
+
+### Readiness
+
+`readiness-1` is an advisory rule over the estimate. A skill is `ready_to_advance` when all of these hold: at least two counted successes; successes in at least two task families; the latest counted outcome is a success; stability is not `inconsistent`; no dimension's latest counted outcome is a gap. It is `retained` when, in addition, the latest delayed outcome is a success. It is `unassessed` with no counted observation and `not_ready` otherwise, with the failing clauses named. The Math 290 goal loop's own exit gate is unchanged and is shown beside this rule; see [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Assumptions
+
+The code carries these as `learner_model.ASSUMPTIONS` and returns them with every explanation:
+
+- The estimate is a provisional aid to planning practice. It is not a prediction of exam performance.
+- It is uncalibrated: no measurement of predictive accuracy exists for this learner.
+- Every skill and dimension starts from a uniform prior, which is a statement of ignorance and not an estimate of anyone's ability.
+- Only independent work on an unfamiliar task counts. Helped, guided, homework and repeated work adds nothing in either direction.
+- At most one observation per task family counts.
+- Uncertain or missing grades and disputed observations add nothing.
+- Counted observations are weighted equally. No item difficulty, slip, guess or forgetting parameter is fitted.
+- Most grades come from an AI grader and are provisional observations, not verified facts.
+- Retention is judged only from counted checks at least one day after the previous counted one.
+- The 95% range reflects how little evidence there is. It does not include grading error.
+
+Three further assumptions are built into the Beta-binomial form itself. Counted outcomes are treated as exchangeable given θ, so order does not change the mean. θ is treated as fixed over the history, although the whole purpose of practice is to change it. And task families are treated as comparable. Each is a simplification, and each is a reason to read the range as a floor on the real uncertainty.
+
+## Why BKT, IRT and a forgetting curve were not adopted
+
+Each of these is a reasonable model with the right data. This product does not have that data: one learner, and a handful of counted observations per skill.
+
+- **Bayesian knowledge tracing.** BKT needs a prior, a learning rate, a guess rate and a slip rate per skill. With one learner and a few observations per skill these four are not identifiable: different combinations predict the same short sequence. Using textbook defaults would present invented numbers as inference.
+- **Item response theory.** Separating learner ability from item difficulty needs the same items answered by several learners, or several comparable items answered by one. Here each generated task is answered once by one person, so difficulty cannot be estimated. Difficulty is handled by tallying outcomes per level instead.
+- **A forgetting curve on the mean.** Half-life regression needs repeated recalls at measured lags to fit a half-life. None exist. An unfitted curve would lower the estimate with the passage of time and with no observation to support the change. Retention is instead a separate tally that moves only when a delayed check is actually graded.
+
+What was adopted beyond a plain success count is conjugate or rule-level and needs no fitting: the 0 or 1 weights, the one-per-family cap, per-dimension Betas, the exact interval, the stability label, the level tallies, the delayed Beta and the review rule.
+
+One candidate runs in shadow only. [tutor/predict_eval.py](../tutor/predict_eval.py) scores a recency-discounted Beta (discount 0.8, an unfitted constant) beside the plain Beta and three baselines. It is never shown to a learner, and it is a candidate for promotion only if it beats the plain Beta on Brier score over at least 20 scored predictions.
+
+## What has been validated and what has not
+
+Validated: the arithmetic and the rules. Tests with a scripted fake model and a simulated clock check the interval against closed forms, the weight rules in order, the family cap, the stability labels, the delayed tally, the interval sequence, the halving on a failed delayed check, and that a replay is byte-identical. The stored prior on each ledger row is checked against a replay.
+
+Not validated: everything about real learning. No learning outcome has been measured. No prediction has been scored against real held-out work; `scripts/eval_predictions.py` reports `insufficient_data` until a database holds at least 20 scored predictions. Grades are fallible AI observations and no sample has been compared with human grading. The review intervals are a rule of thumb that has only been exercised with simulated time. All of this is for one learner. [RELIABILITY.md](RELIABILITY.md) lists the checks one by one.
+
+The sections below are the background research that informed these choices. They describe candidate models and a validation plan; they are not descriptions of the code.
 
 ## Models worth comparing
 
@@ -33,6 +124,8 @@ For illustration only, use p=0.40, g=0.20, s=0.10 and t=0.15. Then q=0.48. A cor
 Weak identification matters with little data. Several parameter combinations can have nearly indistinguishable predictions in a finite sample. Estimates can also assign meanings inconsistent with the proposed latent states. Constrain a learned student to have a higher success probability than an unlearned one, check sensitivity to priors, inspect parameter recovery on simulated sequences and verify externally against fresh tasks. Four responses cannot establish four separate transition and emission parameters for each factor. [Beck and Chang](https://www.cs.cmu.edu/~kkchang/paper/BeckChang.2007.UserModeling.IdentifiabilityStudentModel.pdf) and [Doroudi and Brunskill](https://eric.ed.gov/?id=ED596611)
 
 ## Evidence collection and adaptive practice design
+
+Status against the code, item by item. (1) The ledger stores the time, course, skill, task family, condition, rubric version, grader kind and model, and the prediction made before the observation counted; writes are idempotent and a replay reproduces every estimate. It stores no prompt version and no reference-material policy. (2) Per-dimension verdicts anchored to literal quotes, and the `unknown` outcome, are implemented. No sample has been reviewed against human judgment and grading error is not tracked. (3) The condition of each attempt is recorded, helped work is kept and not counted, and at most one observation per task family counts. No combined readiness figure is computed across factors. (4) Implemented as the selector's ordered rules. (5) A delayed tally and a review schedule exist; measurements at several lags do not. (6) The first stage is implemented. The shadow candidate is a recency-discounted Beta rather than BKT, and nothing is fitted.
 
 1. **Record the observation before feedback.** Store the time, course, anonymized learner ID, task and family ID, versioned prompt and rubric, targeted skills, unseen or repeated status, reference-material policy, assistance before submission, first response, and the grader version. Save later hints, revisions, model predictions and adjudications as separate events. Persist the prediction made before seeing the response. Idempotent event IDs and reproducible replay prevent retries or regrades from duplicating evidence.
 2. **Require observable evidence for each factor.** A pseudocode loop can support algorithm design. Assess placement of a type conversion from the Python expression that performs it. A syntax exception can explain a missing colon even when the surrounding plan is sound. An unanswered factor or behavior obscured by a previous failure gets unknown. An exact quote anchors a claim but cannot establish its correctness. Blind-review a sample against human judgments and adjudicate disputed evidence. Track grading error separately by factor and response channel.
