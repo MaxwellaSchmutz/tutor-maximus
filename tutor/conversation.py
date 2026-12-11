@@ -12,7 +12,6 @@ import time
 from copy import deepcopy
 from datetime import datetime
 from itertools import zip_longest
-from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -556,7 +555,7 @@ class Conversation:
             raise HTTPException(404,'Subject not found.')
         sealed_study=self.store.one("SELECT id FROM study_sessions WHERE (mode IN ('PROVE','QUIZ','EXAM') OR json_extract(state,'$.loop.independent')=1) AND status NOT IN ('closed','complete','suspended') LIMIT 1")
         if sealed_study:raise HTTPException(409,'Finish or explicitly end the independent session in the original workspace first.')
-        source=Path(__file__).resolve().parents[1]/'example'/'best_example_current_context.md'
+        source=config.EXAMPLE/'best_example_current_context.md'
         imported=source.read_bytes().decode('utf-8') if course_id=='math290' and source.is_file() else ''
         source_hash=digest(imported.encode('utf-8')) if imported else ''
         with self.store.transaction() as c:
@@ -837,12 +836,17 @@ class Conversation:
             g=kgraph.graph(c,course_id);observations=ledger.observations(c,course_id);profile=registry.profile(c,course_id)
         estimates=learner_model.estimate_all(observations,now);gates=math_evidence.gates(self.store,course_id)
         return {'graph':g,'observations':observations,'estimates':estimates,'gates':gates,'now':now,'profile':profile,
-                'decision':selector.choose(g,estimates,now,gates=gates,last=self._last_attempt(observations))}
+                'decision':selector.choose(g,estimates,now,gates=gates,last=self._last_attempt(observations,{n['id'] for n in selector.candidates(g)}))}
 
     @staticmethod
-    def _last_attempt(observations):
-        """The latest dated attempt as the selector reads it; a withdrawn attempt is skipped."""
-        dated=[o for o in observations if o.dimension=='overall' and o.created is not None and not o.voided]
+    def _last_attempt(observations,skills=None):
+        """The latest dated attempt on a skill the selector can pick; a withdrawn attempt is skipped.
+
+        A goal attempt is also mirrored onto its topic, a concept node, with a later timestamp. That row is the
+        same attempt seen again, not a newer one, so rows on anything but a selectable skill are passed over.
+        """
+        dated=[o for o in observations if o.dimension=='overall' and o.created is not None and not o.voided
+               and (skills is None or o.skill_id in skills)]
         if not dated:return None
         last=dated[-1];detail=dict(last.detail or {})
         if last.outcome=='gap' and last.reason in math_evidence.ERROR_TAGS and last.reason!='none':detail.setdefault('error_tag',last.reason)
@@ -860,6 +864,7 @@ class Conversation:
     def due_reviews(self,course_id,core=None):
         """Reviews already due: the chat episodes' own schedule, the ledger's replayed schedule and the goal loop's, one entry per skill."""
         core=core or self.core(course_id);now=core['now'];nodes=core['graph']['nodes'];found={}
+        skills={n['id'] for n in selector.candidates(core['graph'])}    # a topic's mirrored row is not a second review
         def add(key,label,due,source,skill_id=None):
             if due and 0<due<=now and (key not in found or due<found[key]['due']):
                 found[key]={'skill_id':skill_id,'label':label,'due':due,'source':source}
@@ -871,7 +876,7 @@ class Conversation:
             known=nodes.get(r['goal_id'] or '')
             add(r['goal_id'] or 'chat:'+r['skill'],known['label'] if known else r['requirement'] or r['skill'],r['review_due'],'chat',r['goal_id'])
         for (skill_id,dimension),est in core['estimates'].items():
-            if dimension=='overall' and skill_id in nodes:add(skill_id,nodes[skill_id]['label'],(est.get('review') or {}).get('due'),'review schedule',skill_id)
+            if dimension=='overall' and skill_id in skills:add(skill_id,nodes[skill_id]['label'],(est.get('review') or {}).get('due'),'review schedule',skill_id)
         for skill_id,gate in core['gates'].items():
             add(skill_id,(nodes.get(skill_id) or {}).get('label') or skill_id,gate.get('due'),'goal loop',skill_id)
         return sorted(found.values(),key=lambda x:(x['due'],x['label']))
@@ -1667,6 +1672,10 @@ class Conversation:
                                'last_justified':'','next_obstacle':'','detour':None,'problem_started':False})
                 c.execute('UPDATE chat_sessions SET mode=?,state=?,revision=revision+1,updated=? WHERE id=?',(requested,dumps(st),now,sid))
             row=self.row(sid);state=row['state'];mode=row['mode']
+            if self._diagnostic(state,mode)[0] and state.get('episode_id') and (state.get('why') or {}).get('episode_id')==state['episode_id'] and not state.get('problem_started'):
+                # A mode command is the application's own control. It is never read as the answer to the check's open question.
+                respond('Guided mode is on. The starting-point check continues with the same question:\n\n'+state.get('current_problem',''),kind='mode')
+                return
         messages,prior_memory=self.conversation_memory(sid,learner_text,mode,state)
         submit_exam=mode=='EXAM' and bool(re.fullmatch(r'\s*(?:submit|finish|end)\s+(?:my\s+)?exam\s*[.!]?\s*',learner_text,re.I))
         if mode=='EXAM' and not state.get('exam_submitted') and not submit_exam:
@@ -1771,6 +1780,9 @@ class Conversation:
                     if phase in ('proposed','choice') and accept:
                         # Agreeing to a lesson is not an answer to its task.
                         proposed['intent']='question';proposed['correctness']='not_assessed';proposed['problem_status']='open'
+                    if mode_match and proposed.get('intent')=='answer':
+                        # A mode command is a control, not an attempt at the open problem, whatever the model made of it.
+                        proposed['intent']='other';proposed['correctness']='not_assessed'
                     enums={'intent':{'answer','question','hint','plan_change','move_on','problem','other'},
                            'step_action':{'stay','advance','park'},'problem_status':{'open','complete','none'},
                            'assistance':{'none','hint','explanation','solution'},

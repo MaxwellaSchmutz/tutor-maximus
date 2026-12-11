@@ -15,6 +15,8 @@ def load_env():
 
 load_env()
 DATA = Path(os.environ.get("TUTOR_DATA_DIR", ROOT / "data")).resolve()
+# Folder holding the owner's supplied Math 290 history. A demo points it at an empty folder so nothing private is imported.
+EXAMPLE = Path(os.environ.get("TUTOR_EXAMPLE_DIR") or ROOT / "example").resolve()
 # A blank value in an env file means "use the default", never an empty model name.
 MODEL = os.environ.get("DEEPSEEK_MODEL") or "deepseek-v4-pro"
 COORDINATOR_MODEL = os.environ.get("DEEPSEEK_COORDINATOR_MODEL") or MODEL

@@ -657,3 +657,156 @@ def test_a_passed_delayed_review_doubles_the_next_interval(boot):
     assert store.one("SELECT earlier_episode_id,later_episode_id,verified FROM chat_retention_reviews") == {
         "earlier_episode_id": "episode-first", "later_episode_id": "episode-open", "verified": 1}
     assert later["review_due"] - later["answered"] == pytest.approx(3 * DAY, abs=1)      # one day held, doubled, at least three
+
+
+# --- the goal loop's own attempts as the shared selector reads them ------------------------------------------
+
+def written_step_missing(context):
+    """A fixture rule, not a judgment: an answer that never writes "Let" has sound reasoning and no declaration."""
+    text = str(context.get("response") or "")
+    if "Let" in text:
+        return demo_provider.comprehension_grade(context)
+    return {"correct": True, "complete": False, "uncertain": False, "substantive": True, "error_tag": "presentation", "useful_quote": text,
+            "broken_quote": "", "reason": "The variables are never introduced.", "question": "Where do the variables come from?",
+            "conceptual": True, "generation": True, "application": True,
+            "dimensions": demo_provider.dimensions(text, gaps=("notation",), unknown=("communication",))}
+
+
+def goal_loop_provider():
+    return DemoProvider({"comprehension_grade": written_step_missing,
+                         "comprehension_feedback_check": {"safe": True, "focuses_foundation": True, "mathematically_valid": True,
+                                                          "non_revealing": True, "preserved_quote_valid": True}})
+
+
+def study_event(client, sid, kind, event_id, **fields):
+    revision = client.get(f"/api/courses/math290/study/{sid}").json()["revision"]
+    sent = client.post(f"/api/courses/math290/study/{sid}/events", json={"kind": kind, "event_id": event_id, "expected_revision": revision, **fields})
+    assert sent.status_code == 200, sent.text
+    seen = client.get(f"/api/courses/math290/study/{sid}").json()
+    assert seen["status"] in ("active", "complete"), seen.get("error")
+    return seen
+
+
+def test_a_helped_success_in_the_goal_loop_makes_the_next_recommendation_an_independent_check(boot):
+    app, client = boot(goal_loop_provider())
+    conversation = app.state.conversation
+    sid = client.post("/api/courses/math290/learn", json={"goal_id": GOAL, "mode": "PROVE", "familiarity": "try"}).json()["id"]
+    study_event(client, sid, "answer", "e1", text="Suppose f(a) = f(b). Then a = b. Hence f is injective.")
+    core = conversation.core("math290")
+    assert (core["decision"]["rule"], core["decision"]["skill_id"]) == ("notation_drill", GOAL)       # idea shown, written form missing
+    study_event(client, sid, "hint", "e2")
+    study_event(client, sid, "answer", "e3", text="Let a and b be real numbers with f(a) = f(b). Then a = b. Hence f is injective.")
+    core = conversation.core("math290")
+    dated = [o for o in core["observations"] if o.dimension == "overall" and o.created is not None]
+    # Each attempt is in the ledger twice: on the goal, and mirrored on its topic with a later timestamp.
+    assert [(o.source, o.outcome, o.condition) for o in dated if o.skill_id == GOAL] == [
+        ("goal_observation", "gap", "independent_unfamiliar"), ("goal_observation", "success", "assisted")]
+    assert (dated[-1].source, core["graph"]["nodes"][dated[-1].skill_id]["kind"]) == ("comprehension", "concept")
+    # The mirrored topic row is the same attempt, so it does not hide the helped success on the goal.
+    assert conversation._last_attempt(core["observations"], {GOAL})["condition"] == "assisted"
+    assert (core["decision"]["rule"], core["decision"]["skill_id"]) == ("independent_check", GOAL)
+    assert core["decision"]["detail"] == {"after_condition": "assisted"}
+
+
+def test_a_goal_loop_success_is_due_for_review_once_and_under_the_goal_not_its_topic(boot, monkeypatch):
+    app, client = boot(goal_loop_provider())
+    conversation = app.state.conversation
+    sid = client.post("/api/courses/math290/learn", json={"goal_id": GOAL, "mode": "PROVE", "familiarity": "try"}).json()["id"]
+    study_event(client, sid, "answer", "e1", text="Let a and b be real numbers with f(a) = f(b). Then a = b. Hence f is injective.")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 2 * DAY)
+    core = conversation.core("math290")
+    topics = {o.skill_id for o in core["observations"] if o.source == "comprehension"}
+    assert topics and all(core["graph"]["nodes"][t]["kind"] == "concept" for t in topics)
+    assert all((core["estimates"][(t, "overall")]["review"] or {}).get("due") for t in topics)       # the mirror has a schedule of its own
+    due = conversation.due_reviews("math290", core)
+    assert [d["skill_id"] for d in due] == [GOAL] and due[0]["source"] == "review schedule"
+    assert (core["decision"]["rule"], core["decision"]["skill_id"]) == ("delayed_review", GOAL)
+
+
+# --- a mode command is a control, not an answer ---------------------------------------------------------------
+
+def test_a_mode_command_during_a_starting_point_check_is_not_graded_as_its_answer(boot):
+    ai = DemoProvider()             # its default grades any message as the answer while a check question is waiting
+    app, client = boot(ai)
+    store, sid = app.state.store, open_thread(app)
+    base = f"/api/courses/math290/chat-session/{sid}"
+    client.post("/api/courses/math290/chat-session/diagnostic", json={"event_id": "check-1"})
+    opened = app.state.conversation.row(sid)["state"]
+    question, episode = opened["current_problem"], opened["episode_id"]
+    assert client.post(base + "/mode", json={"mode": "HOMEWORK", "event_id": "m1"}).status_code == 200
+    replies = purposes(ai).count("conversation_reply")
+    back = client.post(base + "/mode", json={"mode": "LEARN", "event_id": "m2"})
+    assert back.status_code == 200, back.text
+    view = back.json()["session"]
+    state = app.state.conversation.row(sid)["state"]
+    # Back in guided mode the same question is still the open one, unanswered, and no model call decided that.
+    assert view["mode"] == "LEARN" and view["pending"] is None and view["diagnostic"] == {"position": 1, "of": 5, "finished": False}
+    assert (state["diagnostic"]["index"], state["current_problem"], state["episode_id"]) == (0, question, episode)
+    assert view["messages"][-1]["kind"] == "mode" and view["messages"][-1]["content"].endswith(question)
+    assert purposes(ai).count("conversation_reply") == replies
+    assert store.one("SELECT first_answer,outcome FROM chat_episodes WHERE id=?", (episode,)) == {"first_answer": "", "outcome": "unassessed"}
+    assert ledger.observations(store, "math290") == []
+    # The learner's own answer is what moves the check on.
+    say(client, sid, "A complete valid argument.", "answer-1")
+    assert app.state.conversation.row(sid)["state"]["diagnostic"]["index"] == 1
+    assert store.one("SELECT first_answer FROM chat_episodes WHERE id=?", (episode,))["first_answer"] == "A complete valid argument."
+
+
+def test_a_mode_command_is_never_recorded_as_an_attempt_at_the_open_problem(boot):
+    # A reply that wrongly treats the control message as a correct answer to the saved problem.
+    ai = DemoProvider({"conversation_reply": answered("Homework help is on.", correctness="correct", problem_status="open")})
+    app, client = boot(ai)
+    store, sid = app.state.store, open_thread(app, problem="Prove that the saved synthetic map is injective.")
+    changed = client.post(f"/api/courses/math290/chat-session/{sid}/mode", json={"mode": "HOMEWORK", "event_id": "m1"})
+    assert changed.status_code == 200 and changed.json()["session"]["mode"] == "HOMEWORK" and changed.json()["session"]["pending"] is None
+    assert purposes(ai).count("conversation_reply") == 1
+    assert store.one("SELECT first_answer,outcome,answered FROM chat_episodes WHERE id='episode-open'") == {"first_answer": "", "outcome": "unassessed", "answered": None}
+    assert ledger.observations(store, "math290") == []
+    # The same reply to a message the learner wrote is still recorded as the first answer.
+    say(client, sid, "Take a and b with equal images. Then a equals b.", "turn-1")
+    assert store.one("SELECT first_answer FROM chat_episodes WHERE id='episode-open'")["first_answer"] == "Take a and b with equal images. Then a equals b."
+
+
+# --- the supplied Math 290 history ------------------------------------------------------------------------------
+
+def test_the_supplied_history_is_read_only_from_the_configured_folder(boot, tmp_path, monkeypatch):
+    """TUTOR_EXAMPLE_DIR decides where the one-time Math 290 import looks; an empty folder means no import."""
+    supplied = tmp_path / "supplied"
+    supplied.mkdir()
+    monkeypatch.setattr(conversation_module.config, "EXAMPLE", tmp_path / "nothing-here")
+    app, client = boot()
+    store = app.state.store
+    opened = client.post("/api/courses/math290/chat-session/initialize", json={"event_id": "open-1"})
+    assert opened.status_code == 200, opened.text
+    assert store.rows("SELECT 1 FROM chat_imports") == [] and store.rows("SELECT 1 FROM chat_messages WHERE kind LIKE 'imported%'") == []
+    # A synthetic note placed in the configured folder is what gets imported, and only once.
+    (supplied / "best_example_current_context.md").write_text("SYNTHETIC-HISTORY-CANARY: a made-up note, not a transcript.\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_module.config, "EXAMPLE", supplied)
+    for event in ("open-2", "open-3"):
+        assert client.post("/api/courses/math290/chat-session/initialize", json={"event_id": event}).status_code == 200
+    assert len(store.rows("SELECT 1 FROM chat_imports")) == 1
+    imported = store.rows("SELECT content FROM chat_messages WHERE kind LIKE 'imported%'")
+    assert len(imported) == 1 and "SYNTHETIC-HISTORY-CANARY" in imported[0]["content"]
+
+
+def test_a_course_map_page_of_a_pdf_names_the_image_the_page_link_opens(boot):
+    """The Course map links a cited PDF page to /sources/{source_id}/pages/{pdf_page}; a text file has no page image."""
+    import fitz
+    app, client = boot()
+    course = client.post("/api/courses", json={"title": "Intro Statistics", "goal": "Describe a data set", "defer_prepare": True}).json()["id"]
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((72, 96), "The median is the middle value of the sorted sample.")
+        raw = pdf.tobytes()
+    base = f"/api/courses/{course}/context-uploads"
+    upload_id = client.post(base, json={"name": "week1.pdf", "size": len(raw), "role": "book"}).json()["upload"]["id"]
+    assert client.put(f"{base}/{upload_id}", content=raw, headers={"upload-offset": "0", "x-chunk-sha256": hashlib.sha256(raw).hexdigest()}).status_code == 200
+    assert client.post(f"{base}/{upload_id}/complete").status_code == 200
+    upload(client, course, "week2.txt", "Variance measures the spread of values around the sample mean.", "notes")
+    assert prepare(client, course)["status"] == "done"
+    shown = client.get(f"/api/courses/{course}/knowledge-graph").json()
+    pages = {p["source"]: p for n in shown["nodes"] for p in n["pages"]}
+    assert set(pages) == {"week1.pdf", "week2.txt"}
+    assert (pages["week1.pdf"]["has_image"], pages["week1.pdf"]["pdf_page"]) == (True, 1) and pages["week2.txt"]["has_image"] is False
+    image = client.get(f"/api/courses/{course}/sources/{pages['week1.pdf']['source_id']}/pages/{pages['week1.pdf']['pdf_page']}")
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png" and image.content.startswith(b"\x89PNG")
