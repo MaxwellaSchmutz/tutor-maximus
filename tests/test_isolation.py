@@ -47,6 +47,26 @@ def test_conftest_points_every_default_path_away_from_the_real_data():
     if os.environ.get("TUTOR_REAL_DATA_TESTS") != "1":
         assert config.DATA == Path(os.environ["TUTOR_DATA_DIR"]).resolve()
         assert config.DATA != REAL.resolve() and not inside(config.DATA, REAL)
+        # The supplied-history folder holds a private chat export; a hermetic run points it at nothing.
+        assert config.EXAMPLE != (ROOT / "example").resolve() and not inside(config.EXAMPLE, ROOT)
+        assert not config.EXAMPLE.exists()
+
+
+def test_a_math290_chat_started_in_a_hermetic_run_imports_no_supplied_history(tmp_path):
+    if os.environ.get("TUTOR_REAL_DATA_TESTS") == "1":
+        pytest.skip("the opt-in real-data run reads the supplied history on purpose")
+    app = create_app(tmp_path, DemoProvider())
+    try:
+        with TestClient(app) as math:
+            math.headers["X-CSRF-Token"] = math.get("/api/bootstrap").json()["csrf"]
+            started = math.post("/api/courses/math290/chat-session/initialize", json={"event_id": "isolation-start"})
+            assert started.status_code == 200, started.text
+        store = app.state.store
+        assert store.one("SELECT COUNT(*) AS n FROM chat_sessions")["n"] == 1
+        assert store.one("SELECT COUNT(*) AS n FROM chat_transcript_sources")["n"] == 0
+        assert store.one("SELECT COUNT(*) AS n FROM chat_messages WHERE kind LIKE 'import%'")["n"] == 0
+    finally:
+        app.state.source_digests.close()
 
 
 def test_importing_asia_tutor_never_creates_or_touches_the_real_database():

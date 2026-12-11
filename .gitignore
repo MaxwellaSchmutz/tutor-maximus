@@ -78,3 +78,4 @@
 !/docs/ARCHITECTURE.md
 !/docs/RELIABILITY.md
 !/tests/test_backup.py
+!/tests/live_vision_model.py
