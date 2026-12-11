@@ -80,7 +80,7 @@ This revision adds tables and changes no existing table. Its first start does mo
 
 Steps, in order:
 
-1. On the development machine, run the full offline suite and `python scripts/demo.py --scenario all`. Both must pass. Record the counts in README.md.
+1. On the development machine, run the full offline suite and `python scripts/demo.py --scenario all`. Both must pass. Record the counts in docs/RELIABILITY.md.
 2. If the model settings changed since the last live check, run `python tests/live_vision_model.py` once with the real key and note whether the image was accepted. The script is tracked and is not collected by pytest.
 3. On the server, back up /opt/tutor/data and /opt/tutor/python-data as above, and check the model lines in both env files.
 4. Fast-forward main to the reviewed revision and push. Nothing on the server runs the tests, so main must only receive a revision that passed step 1.
