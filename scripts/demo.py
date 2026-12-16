@@ -222,6 +222,13 @@ ENTRANCE = {
     "task:1": "def bright_positions(rows):\n    found = []\n    for y, row in enumerate(rows):\n        for x, value in enumerate(row):\n            if value > 200:\n                found.append((x, y))\n    return found\n",
     "task:2": "class Tally:\n    def __init__(self):\n        self.count = 0\n\n    def add(self, text):\n        self.count += int(text)\n        return self.count\n",
     "task:3": "def leaf_count(tree):\n    if isinstance(tree, int):\n        return 1\n    return sum(leaf_count(branch) for branch in tree)\n",
+    "task:4": "def average_plays(lines):\n    plays = []\n    for line in lines:\n        part = line.split(',')[1]\n        if part.isdigit():\n            plays.append(int(part))\n    return sum(plays) / len(plays) if plays else 0.0\n",
+    "task:5": "def count_by_site(links):\n    counts = {}\n    for link in links:\n        if '/' in link:\n            site = link.split('/')[0]\n            counts[site] = counts.get(site, 0) + 1\n    return counts\n",
+    "task:6": "def change_pixels(rows, change):\n    return [[change(value) for value in row] for row in rows]\n",
+    "task:7": "class Board:\n    def __init__(self, rows):\n        self.rows = [list(row) for row in rows]\n\n    def get(self, x, y):\n        return self.rows[y][x]\n\n    def set(self, x, y, value):\n        self.rows[y][x] = value\n\n    def copy(self):\n        return Board(self.rows)\n",
+    "task:8": "class Particle:\n    def __init__(self, x, y):\n        self.x = x\n        self.y = y\n\n    def move(self):\n        return (self.x, self.y)\n\n\nclass Sand(Particle):\n    def move(self):\n        self.y += 1\n        return (self.x, self.y)\n",
+    # The last one has the same slip as the first answer: no colon after def.
+    "task:9": "def merge(a, b)\n    if not a or not b:\n        return a + b\n    if a[0] <= b[0]:\n        return [a[0]] + merge(a[1:], b)\n    return [b[0]] + merge(a, b[1:])\n",
 }
 TASKS = {       # skill -> the exercises the fake hands out, in order: (exercise, the scripted learner's answer, a flawed answer or None)
     "Types and conversion": [
@@ -233,12 +240,12 @@ TASKS = {       # skill -> the exercises the fake hands out, in order: (exercise
         ("Write first_negative(values). Return the index of the first negative number in values, or -1 when there is none. Example: first_negative([3, -1, -5]) returns 1.",
          "def first_negative(values):\n    for index, value in enumerate(values):\n        if value < 0:\n            return index\n    return -1\n", None)],
     "Object state": [
-        ("Define a class Counter whose count starts at zero. press() adds one to the count of this instance and returns it. Two counters must keep separate counts.",
-         "class Counter:\n    def __init__(self):\n        self.count = 0\n\n    def press(self):\n        self.count += 1\n        return self.count\n", None),
         ("Define a class Thermostat with a target that starts at 18. warmer() raises the target of this instance by one and returns it. Two thermostats must keep separate targets.",
          "class Thermostat:\n    def __init__(self):\n        self.target = 18\n\n    def warmer(self):\n        self.target += 1\n        return self.target\n",
          # The flawed answer: one module-level number shared by every thermostat, so no instance has state of its own.
-         "target = 18\n\nclass Thermostat:\n    def warmer(self):\n        global target\n        target += 1\n        return target\n")],
+         "target = 18\n\nclass Thermostat:\n    def warmer(self):\n        global target\n        target += 1\n        return target\n"),
+        ("Define a class Counter whose count starts at zero. press() adds one to the count of this instance and returns it. Two counters must keep separate counts.",
+         "class Counter:\n    def __init__(self):\n        self.count = 0\n\n    def press(self):\n        self.count += 1\n        return self.count\n", None)],
     "Recursion": [
         ("Write recursive depth(tree). A tree is an integer or a list of trees. An integer has depth 0 and a list is one deeper than its deepest item. Example: depth([7, [8]]) returns 2.",
          "def depth(tree):\n    if isinstance(tree, int):\n        return 0\n    return 1 + max([depth(branch) for branch in tree], default=0)\n", None)],
@@ -457,6 +464,15 @@ class World:
         turn = self.py("GET", "/state")["turn"]
         return self.py("POST", "/answer", {"turn": turn, "plan": plan, "code": code, "mode": "independent", **extra}, expect)
 
+    def planned(self):
+        """Wait for the planning agent's thread, as the page does."""
+        stop = time.monotonic() + 60
+        while True:
+            view = self.py("GET", "/plan")
+            if view["status"] != "building" or time.monotonic() > stop:
+                return view
+            time.sleep(0.05)
+
     def solve(self, state, flawed=False):
         """The scripted learner's answer to the exercise now open in the Python tutor."""
         for options in TASKS.values():
@@ -563,13 +579,12 @@ def scenario_b(w, r):
     r.check("every skill starts with a range and 'not enough evidence yet', never a bare percentage",
             all(v["range_text"].startswith("not enough evidence yet") for v in start["skills"].values()))
 
-    w.asia_ai.fail.add("asia_practice")      # a simulated provider outage while the next exercise is generated
     state = w.py("POST", "/answer", {"turn": 0, "plan": PLAN, "code": BROKEN, "mode": "independent"})
     row = state["history"][0]
     claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess")
     r.step("Submit a sound plan and Python that does not parse", "POST /answer {turn: 0, plan, code}", plan=PLAN, code_first_line=BROKEN.splitlines()[0],
            parser=row["parser_error"], observations={f: o["result"] for f, o in row["observations"].items()}, graders=row["grader"],
-           diagnosis=row["diagnosis"][0]["text"], next_exercise_ready=not state["practice_pending"])
+           diagnosis=row["diagnosis"][0]["text"], next_question=state["title"])
     r.check("the parser decides syntax: a gap, graded deterministically, although the fake model claimed success",
             row["observations"]["Python syntax"]["result"] == "gap" and row["grader"]["Python syntax"] == "deterministic"
             and claimed["parser_error"] and row["observations"]["Python syntax"]["reason"].startswith("Line 1"), row["observations"]["Python syntax"])
@@ -580,34 +595,55 @@ def scenario_b(w, r):
                                                                          "Iteration and indexing": 0, "Object state": 0, "Recursion": 0},
             {f: v["n_effective"] for f, v in state["skills"].items()})
     r.check("all skills still say 'not enough evidence yet'", all(v["range_text"].startswith("not enough evidence yet") for v in state["skills"].values()))
-    r.check("provider failure: the graded turn is saved and the next exercise is pending", state["practice_pending"] is True and state["turn"] == 1 and len(state["history"]) == 1)
-    failed = w.py("POST", "/practice", expect=503)
-    w.asia_ai.fail.clear()
-    state = w.py("POST", "/practice")
-    r.step("The next exercise could not be generated; retry", "POST /practice (503 during the simulated outage, then 200)", first_try=failed.json()["detail"],
-           exercise=state["title"], prompt=state["prompt"], observes=state["factors"], why=state["why"]["reason"])
-    r.check("the next exercise is a syntax drill on the def header that observes syntax only",
-            (state["kind"], state["why"]["rule"], state["why"]["skill_id"], state["why"]["detail"].get("tag"), state["factors"]) ==
-            ("notation_drill", "notation_drill", "py.syntax", "def_header", ["Python syntax"]), (state["kind"], state["why"]["detail"], state["factors"]))
-    r.check("the retry did not grade the answer again", [p for p, _ in w.asia_ai.calls].count("asia_assess") == 1 and len(state["history"]) == 1)
+    r.check("the diagnostic goes straight on to its second question", (state["kind"], state["task_id"], state["entrance"]) == ("entrance", "task:1", 10), state["task_id"])
     replay = w.py("POST", "/answer", {"turn": 0, "plan": PLAN, "code": BROKEN, "mode": "independent"}, expect=409)
     again = w.py("GET", "/state")
     r.step("Send the first answer a second time", "POST /answer {turn: 0, ...}", status=replay.status_code, detail=replay.json()["detail"])
     r.check("the repeated submission is refused (409) and one turn is stored", replay.status_code == 409 and len(again["history"]) == 1 and again["turn"] == 1)
 
+    while again["entrance_done"] < 9:
+        if again["task_id"] == "task:2":      # the class question: the learner asks for a hint first, so the server records the turn as assisted
+            w.py("POST", "/hint", {"turn": again["turn"], "plan": PLANS, "code": "class Tally:\n    count = 0\n"})
+        w.clock.jump(0.15, "the learner writes the next answer")
+        again = w.submit(w.solve(again))
+    w.asia_ai.fail.add("asia_practice")      # a simulated provider outage while the first exercise is generated
+    w.clock.jump(0.15, "the learner writes the last answer, with the colon missing again")
+    state = w.submit(w.solve(again))
+    started, view = state["plan"], w.planned()
+    plan = view["plan"]
+    r.step("Finish the ten questions; the planning agent starts by itself", "POST /answer for each question; GET /plan until it is built", on_submit=started["status"],
+           stages=[s["label"] for s in started["stages"]], conditions=[h["condition"] for h in state["history"]], behind_the_difficulties=[c["title"] for c in plan["causes"]],
+           steps=[s["title"] for s in plan["steps"]])
+    r.check("ten questions, no exercise in between", [h["task_id"] for h in state["history"]] == [f"task:{n}" for n in range(10)])
+    r.check("the page is given six stages to show, and all of them finish", len(started["stages"]) == 6 and started["status"] in ("building", "ready")
+            and view["status"] == "ready" and all(s["state"] == "done" for s in view["stages"]), view["stages"])
+    r.check("the plan starts from the difficulty that came back: Python syntax, in answers 1 and 10", plan["causes"][0]["skill"] == "Python syntax"
+            and plan["causes"][0]["turns"] == [0, 9] and plan["steps"][0]["skill"] == "Python syntax", plan["causes"])
+    state = w.py("GET", "/state")
+    r.check("provider failure: the answers and the plan are saved and the next exercise is pending", state["practice_pending"] is True and len(state["history"]) == 10)
+    failed = w.py("POST", "/practice", expect=503)
+    w.asia_ai.fail.clear()
+    state = w.py("POST", "/practice")
+    r.step("The next exercise could not be generated; retry", "POST /practice (503 during the simulated outage, then 200)", first_try=failed.json()["detail"],
+           exercise=state["title"], prompt=state["prompt"], observes=state["factors"], why=state["why"]["reason"])
+    r.check("a fresh syntax slip comes before the plan: a drill on the def header that observes syntax only",
+            (state["kind"], state["why"]["rule"], state["why"]["skill_id"], state["why"]["detail"].get("tag"), state["factors"]) ==
+            ("notation_drill", "notation_drill", "py.syntax", "def_header", ["Python syntax"]), (state["kind"], state["why"]["detail"], state["factors"]))
+    r.check("the retry did not grade the answer again", [p for p, _ in w.asia_ai.calls].count("asia_assess") == 10 and len(state["history"]) == 10)
+
     w.clock.jump(0.1, "the learner writes the drill")
+    before = state["skills"]
     state = w.submit(DRILL, plan="")
-    drill = state["history"][1]
+    drill = state["history"][10]
     syntax = card(w.py("GET", "/explain"), "py.syntax")
-    r.step("Write the drill alone, with correct syntax", "POST /answer {turn: 1, code}", code_first_line=DRILL.splitlines()[0], condition=drill["condition"],
+    r.step("Write the drill alone, with correct syntax", "POST /answer {turn: 10, code}", code_first_line=DRILL.splitlines()[0], condition=drill["condition"],
            observations={f: o["result"] for f, o in drill["observations"].items()}, syntax_estimate=state["skills"]["Python syntax"]["range_text"],
            counted=syntax["counted"], next_exercise=state["title"])
     r.check("the drill is an independent, counted syntax success graded by the parser",
             drill["condition"] == "independent_unfamiliar" and drill["observations"] == {"Python syntax": {"result": "success", "quote": "", "reason": "The submitted Python parses."}}
-            and drill["grader"] == {"Python syntax": "deterministic"} and whys(syntax["counted"]) == ["independent, new task family"] * 2, drill["observations"])
-    r.check("syntax evidence is now a gap followed by a success; Algorithm is unchanged",
-            (state["skills"]["Python syntax"]["n_effective"], state["skills"]["Algorithm"]["n_effective"]) == (2, 1))
-    r.check("the entrance assessment resumes at its second task", (state["kind"], state["task_id"]) == ("entrance", "task:1"), state["task_id"])
+            and drill["grader"] == {"Python syntax": "deterministic"} and set(whys(syntax["counted"])) == {"independent, new task family"}, drill["observations"])
+    r.check("only the syntax evidence moved", {f: v["n_effective"] - before[f]["n_effective"] for f, v in state["skills"].items() if v["n_effective"] != before[f]["n_effective"]} == {"Python syntax": 1})
+    r.check("practice now follows the plan's first step", (state["why"]["rule"], state["why"]["detail"]["plan_step"], state["title"]) == ("plan", 0, "Study plan step 1 \u00b7 Python syntax"), state["why"])
     r.end_state = {"turns": len(state["history"]), "python_syntax": {"counted": syntax["counted"], "readiness": syntax["readiness"]},
                    "skills": {f: {"n_effective": v["n_effective"], "range_text": v["range_text"]} for f, v in state["skills"].items()},
                    "open_exercise": state["title"]}
@@ -742,27 +778,25 @@ def scenario_c(w, r):
 
 def scenario_d(w, r):
     sid = w.keep["math_session"]
-    r.say("  Continues A and B. First the rest of the Python learner's day, one answer of it with a hint; then both")
+    r.say("  Continues A and B. First one step of the Python study plan, its first answer with a hint; then both")
     r.say("  tutors are restarted, a day passes on the simulated clock, and the learner comes back.")
     state = w.py("GET", "/state")
+    w.py("POST", "/hint", {"turn": state["turn"], "plan": PLANS, "code": ""})
     day_one = []
-    while state["kind"] != "practice" and len(day_one) < 6:
-        hinted = state["task_id"] == "task:2"
-        if hinted:      # the class task: the learner asks for a hint first, so the server records the turn as assisted
-            w.py("POST", "/hint", {"turn": state["turn"], "plan": PLANS, "code": "class Tally:\n    count = 0\n"})
+    for _ in range(3):
         w.clock.jump(0.15, "the learner writes the next answer")
         title, state = state["title"], w.submit(w.solve(state))
-        day_one.append({"exercise": title, "condition": state["history"][-1]["condition"], "next": state["title"]})
+        day_one.append({"exercise": title, "condition": state["history"][-1]["condition"], "next": state["title"],
+                        "step_1_successes": state["plan"]["plan"]["steps"][0]["successes"]})
     states = card(w.py("GET", "/explain"), "py.object_state")
-    r.step("Python, before the break: finish the entrance tasks", "POST /hint once, POST /answer for each exercise", turns=day_one,
+    r.step("Python, before the break: the first step of the study plan", "POST /hint once, POST /answer for each exercise", turns=day_one,
            object_state_counted=whys(states["counted"]), object_state_not_counted=whys(states["not_counted"]))
     r.check("the hinted answer was recorded as assisted and followed by an unaided check of the same skill",
-            [t["condition"] for t in day_one] == ["independent_unfamiliar", "assisted"] + ["independent_unfamiliar"] * (len(day_one) - 2)
-            and day_one[1]["next"] == "Independent check \u00b7 Object state", day_one)
-    r.check("after the entrance tasks the tutor gives a first check to the skill it had not yet observed without help or a syntax error",
-            any(t["next"] == "First check \u00b7 Types and conversion" for t in day_one), [t["next"] for t in day_one])
-    r.check("only the unaided check counts for that skill", whys(states["counted"]) == ["independent, new task family"]
-            and whys(states["not_counted"]) == ["assisted: not independent evidence"], states)
+            [t["condition"] for t in day_one] == ["assisted", "independent_unfamiliar", "independent_unfamiliar"]
+            and day_one[0]["next"] == "Independent check \u00b7 Python syntax", day_one)
+    r.check("the step moved only on unaided successes, and two of them finished it", [t["step_1_successes"] for t in day_one] == [0, 1, 2]
+            and day_one[2]["next"].startswith("Study plan step 2"), day_one)
+    r.check("the class question answered with a hint is still not counted", whys(states["not_counted"]) == ["assisted: not independent evidence"], states)
     draft = {"turn": state["turn"], "plan": "Handle the empty case first.", "code": w.solve(state).splitlines()[0] + "\n", "assisted": False, "mode": "independent"}
     w.py("POST", "/draft", draft)
     py_before, math_before = w.py("GET", "/state"), w.view(sid)
@@ -803,7 +837,7 @@ def scenario_d(w, r):
 
     turns, passed, failed = [], None, None
     state = py_after
-    while not (passed and failed) and len(turns) < 7:
+    while not (passed and failed) and len(turns) < 8:
         chosen, focus = state["kind"], state["why"]["label"]
         flawed = chosen == "delayed_review" and focus == "Object state" and not failed
         w.clock.jump(0.1, "the learner writes the next answer")
@@ -894,17 +928,16 @@ def scenario_e(w, r):
     why = asia["why_this_question"]
     cards = {s["label"]: s for s in asia["skills"]}
     thin = [label for label, s in cards.items() if any("Thin evidence" in line for line in s["uncertain"])]
-    untested = [label for label, s in cards.items() if any("Retention is untested" in line for line in s["uncertain"])]
     lapsed = cards["Object state"]
     r.step("Python: ask why", "GET /explain", why_this_question={k: why[k] for k in ("rule", "label", "reason")}, inputs=why["inputs"],
-           estimates={label: s["range_text"] for label, s in cards.items()}, thin_evidence=thin, retention_untested=untested,
+           estimates={label: s["range_text"] for label, s in cards.items()}, thin_evidence=thin,
            object_state={"counted": lapsed["counted"], "not_counted": lapsed["not_counted"], "uncertain": lapsed["uncertain"], "readiness": lapsed["readiness"]},
            baseline=asia["baseline"].get("note"))
     r.check("1. Python: the open exercise has a rule, a reason and the numbers the rule read", bool(why["rule"] and why["reason"]) and why["rule"] != "none" and bool(why["inputs"]), why)
     r.check("2. Python: counted and uncounted rows carry their reasons", "assisted: not independent evidence" in whys(lapsed["not_counted"])
             and set(whys(lapsed["counted"])) == {"independent, new task family"}, lapsed["not_counted"])
-    r.check("3. Python: thin evidence, untested retention and a lapsed delayed check are each named", bool(thin) and bool(untested)
-            and any("latest delayed check showed a gap" in line for line in lapsed["uncertain"]), (thin, untested, lapsed["uncertain"]))
+    r.check("3. Python: thin evidence and a lapsed delayed check are each named", bool(thin)
+            and any("latest delayed check showed a gap" in line for line in lapsed["uncertain"]), (thin, lapsed["uncertain"]))
     r.check("4. Python: the skill that failed its delayed check is not ready, and the unmet clause says why", lapsed["readiness"]["state"] == "not_ready"
             and "latest counted outcome is a gap" in lapsed["readiness"]["unmet"], lapsed["readiness"])
     base = asia["baseline"]

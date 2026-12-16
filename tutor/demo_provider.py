@@ -367,6 +367,38 @@ def asia_hint(context):
             else "Trace your plan on the smallest example by hand, then compare each value with what your code computes."}
 
 
+def asia_plan_read(context):
+    code = quote(str(context.get("python") or ""))
+    gap = next((f for f, o in (context.get("grader_observations") or {}).items() if o["result"] == "gap"), None)
+    return {"strengths": [] if gap or not code else [{"skill": "Algorithm", "quote": code, "point": "This line does what your plan says."}],
+            "difficulties": [{"skill": gap, "quote": code, "what": "This line does not do what the exercise needs.",
+                              "likely_cause": "One answer cannot tell a slip from a misunderstanding."}] if gap and code else [],
+            "missing": [], "summary": "Demo note on this answer."}
+
+
+def asia_plan_map(context):
+    turns = [n["turn"] for n in context["notes"]]
+    return {"units": [{"unit": u["id"], "status": "shaky" if n < 8 else "untested", "why": "Demo placement.", "turns": turns[:2] if n < 8 else []}
+                      for n, u in enumerate(context["units"])]}
+
+
+def asia_plan_causes(context):
+    found = {}
+    for note in context["notes"]:
+        for d in note["difficulties"]:
+            found.setdefault(d["skill"], []).append(note["turn"])
+    return {"causes": [{"title": "Trouble with " + skill, "skill": skill, "explanation": "It shows in these answers.", "turns": turns}
+                       for skill, turns in found.items()]}
+
+
+def asia_plan_write(context):
+    skills = dict.fromkeys([c["skill"] for c in context["causes"]] + ["Types and conversion", "Iteration and indexing", "Object state", "Recursion"])
+    return {"summary": "Demo plan: one step for each skill, earlier skills first.", "steps": [
+        {"title": "Work on " + s, "skill": s, "unit": next((u["id"] for u in context["units"] if s in u["skills"]), "hw00"),
+         "goal": "Use " + s + " without help.", "why": "From your answers.", "study": ["Trace one small example by hand."],
+         "practice": "A short exercise on " + s + ".", "check": "Two unaided successes.", "turns": [0]} for s in skills]}
+
+
 def fixed(value):
     return lambda context: deepcopy(value)
 
@@ -431,6 +463,11 @@ DEFAULTS = {
     "asia_assess": asia_assess,
     "asia_practice": asia_practice,
     "asia_hint": asia_hint,
+    "asia_plan_read": asia_plan_read,
+    "asia_plan_map": asia_plan_map,
+    "asia_plan_causes": asia_plan_causes,
+    "asia_plan_write": asia_plan_write,
+    "asia_plan_check": fixed({"ok": True, "issues": []}),
 }
 
 
@@ -442,6 +479,9 @@ class DemoProvider:
         self.script = {k: list(v) if isinstance(v, list) else v for k, v in (script or {}).items()}
         self.fail = set(fail or ())     # purposes that raise AIUnavailable; "*" fails every purpose
         self.calls = []                 # (purpose, context), in order, including failed calls
+
+    def thorough(self):
+        return self
 
     def complete(self, purpose, system, context, images=None, max_tokens=3500):
         self.calls.append((purpose, context))

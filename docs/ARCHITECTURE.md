@@ -72,10 +72,15 @@ Answer keys, learner work and set-aside material are never read by the builder. 
 | `GET /state` | current exercise, estimates, draft. Never calls the model; it is the health check. |
 | `POST /answer` | grades and saves a turn with its ledger rows, then generates the next exercise |
 | `POST /draft`, `/hint`, `/practice` | save a draft; one hint (marks the turn assisted); regenerate a pending exercise |
+| `GET /plan`, `POST /plan` | the planning stages and the plan; start, resume or update it |
 | `POST /format` | lays out valid Python with Black; code that does not parse is left alone |
 | `GET /explain`, `/graph` | explanation payload and skill graph |
 
 Learner code is parsed with `ast` and never executed. The parser decides the syntax factor. `codecheck.veto` can lower a claimed success when the tree lacks the construct (no self-call for recursion, no loop for iteration) and can never raise one. Modes: guided, hints, independent, homework, exam. Exam mode withholds feedback, and everything derived from it, until the next submission.
+
+The diagnostic is ten fixed questions in a row; a question can be skipped, which moves no estimate. After the last one a background thread runs the planning agent (`tutor/python_plan.py`), with the model's reasoning on: read each answer, map the 12 course units, find causes, write the plan, check it (up to three rounds), prepare the first exercise. Every stage is saved in `plans` and `plan_notes`, so a failure or restart continues where it stopped. Quotes must be the learner's own text, and a unit with no supporting answer is `untested`.
+
+The plan orders practice only. Syntax drills, unaided rechecks and due reviews still come first. A step is finished by two counted successes on exercises set for it.
 
 ## Proof tutor additions
 

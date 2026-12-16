@@ -22,6 +22,12 @@ ENTRANCE = (
     "def bright_positions(rows):\n    out = []\n    for y, row in enumerate(rows):\n        for x, v in enumerate(row):\n            if v > 200:\n                out.append((x, y))\n    return out\n",
     "class Tally:\n    def __init__(self):\n        self.count = 0\n    def add(self, text):\n        self.count += int(text)\n        return self.count\n",
     "def leaf_count(tree):\n    if isinstance(tree, int):\n        return 1\n    return sum(leaf_count(t) for t in tree)\n",
+    "def average_plays(lines):\n    plays = []\n    for line in lines:\n        part = line.split(',')[1]\n        if part.isdigit():\n            plays.append(int(part))\n    return sum(plays) / len(plays) if plays else 0.0\n",
+    "def count_by_site(links):\n    counts = {}\n    for link in links:\n        if '/' in link:\n            site = link.split('/')[0]\n            counts[site] = counts.get(site, 0) + 1\n    return counts\n",
+    "def change_pixels(rows, change):\n    return [[change(v) for v in row] for row in rows]\n",
+    "class Board:\n    def __init__(self, rows):\n        self.rows = [list(r) for r in rows]\n    def get(self, x, y):\n        return self.rows[y][x]\n    def set(self, x, y, value):\n        self.rows[y][x] = value\n    def copy(self):\n        return Board(self.rows)\n",
+    "class Particle:\n    def __init__(self, x, y):\n        self.x = x\n        self.y = y\n    def move(self):\n        return (self.x, self.y)\nclass Sand(Particle):\n    def move(self):\n        self.y += 1\n        return (self.x, self.y)\n",
+    "def merge(a, b):\n    if not a or not b:\n        return a + b\n    if a[0] <= b[0]:\n        return [a[0]] + merge(a[1:], b)\n    return [b[0]] + merge(a, b[1:])\n",
 )
 BROKEN = "def f(x) return 1"
 
@@ -50,18 +56,24 @@ def clock(monkeypatch):
 
 @pytest.fixture
 def ai(tmp_path, monkeypatch):
-    """A fresh database file and a fake provider; returns the provider (swap it with use())."""
+    """A fresh database file and a fake provider, without the planning agent (tests/test_asia_plan.py covers it)."""
     path = tmp_path / "asia" / "asia_tutor.sqlite3"
     path.parent.mkdir()
     monkeypatch.setattr(asia_tutor, "DB", path)
     provider = DemoProvider()
     monkeypatch.setattr(asia_tutor, "model", provider)
+    monkeypatch.setattr(asia_tutor, "start_plan", asia_tutor.try_prepare)
     return provider
 
 
 def use(monkeypatch, provider):
     monkeypatch.setattr(asia_tutor, "model", provider)
     return provider
+
+
+def diagnostic(monkeypatch, questions):
+    """Shorten the diagnostic for a test about what comes after it."""
+    monkeypatch.setattr(asia_tutor, "TASKS", TASKS[:questions])
 
 
 def client():
@@ -72,8 +84,9 @@ def send(c, code, plan=PLAN, **extra):
     return c.post("/answer", json={"turn": c.get("/state").json()["turn"], "plan": plan, "code": code, **extra})
 
 
-def entrance(c, upto=len(TASKS)):
-    for n in range(c.get("/state").json()["entrance_done"], upto):
+def entrance(c, upto=None):
+    s = c.get("/state").json()
+    for n in range(s["entrance_done"], s["entrance"] if upto is None else upto):
         assert send(c, ENTRANCE[n]).status_code == 200
     return c.get("/state").json()
 
@@ -102,6 +115,7 @@ def test_sound_plan_with_a_broken_def_header_is_a_syntax_gap_whatever_the_model_
         out = demo_provider.asia_assess(context)
         out["observations"]["Python syntax"] = {"result": "success", "quote": "a quote that is not in the answer", "reason": "Looks fine."}
         return out
+    diagnostic(monkeypatch, 1)
     fake = use(monkeypatch, DemoProvider({"asia_assess": claims_syntax_is_fine}))
     c = client()
     r = send(c, BROKEN)
@@ -123,13 +137,22 @@ def test_sound_plan_with_a_broken_def_header_is_a_syntax_gap_whatever_the_model_
     assert stored["py.syntax"][:2] == ("gap", "deterministic") and json.loads(stored["py.syntax"][2]) == {"syntax_tag": "def_header", "line": 1}
     assert stored["py.algorithm"][:2] == ("success", "ai_single")
     assert {v[3:] for v in stored.values()} == {("task:0", "entrance", "independent_unfamiliar", T0)}
-    # the drill, answered correctly, is one counted syntax success; then the entrance assessment resumes
+    # the drill, answered correctly, is one counted syntax success
     after = send(c, "def area(w, h):\n    return w * h\n", plan="")
     assert after.status_code == 200, after.text
     s = after.json()
     assert list(s["history"][1]["observations"]) == ["Python syntax"] and s["history"][1]["observations"]["Python syntax"]["result"] == "success"
     assert s["history"][1]["task_id"] == "practice:1" and s["skills"]["Python syntax"]["n_effective"] == 2
-    assert (s["kind"], s["entrance_done"], s["title"], s["task_id"]) == ("entrance", 1, TASKS[1][0], "task:1")
+
+
+def test_the_diagnostic_is_ten_questions_in_a_row_whatever_the_answers(ai):
+    c = client()
+    for n in range(len(TASKS)):
+        s = c.get("/state").json()
+        assert (s["kind"], s["task_id"], s["title"], s["entrance_done"], s["entrance"]) == ("entrance", f"task:{n}", TASKS[n][0], n, 10)
+        send(c, BROKEN.replace("f(", f"f{n}("), assisted=n % 2 == 0)
+    s = c.get("/state").json()
+    assert (s["kind"], s["entrance_done"], s["turn"]) == ("notation_drill", 10, 10)     # the last slip is drilled once the diagnostic is over
 
 
 def test_a_quote_that_is_not_in_the_answer_downgrades_that_factor_instead_of_failing_the_request(ai, monkeypatch):
@@ -176,7 +199,8 @@ def test_the_syntax_tree_vetoes_a_claimed_success_the_code_does_not_contain(ai):
 
 # (d) help is recorded and never counted
 
-def test_a_ticked_help_box_changes_no_estimate_and_asks_for_an_unaided_check_on_the_same_skill(ai):
+def test_a_ticked_help_box_changes_no_estimate_and_asks_for_an_unaided_check_on_the_same_skill(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     before = c.get("/state").json()
     r = send(c, ENTRANCE[0], assisted=True)
@@ -191,11 +215,12 @@ def test_a_ticked_help_box_changes_no_estimate_and_asks_for_an_unaided_check_on_
     assert s["factors"] == ["Types and conversion", "Algorithm", "Python syntax"] and s["entrance_done"] == 1
     # help again on the recheck: still nothing counted, and the tutor moves on instead of asking a third time
     again = send(c, anything(1), assisted=True).json()
-    assert numbers(again) == numbers(before) and (again["kind"], again["task_id"]) == ("entrance", "task:1")
-    assert again["history"][1]["why"]["detail"]["task_id"] == "task:1"
+    assert numbers(again) == numbers(before) and again["kind"] != "independent_check"
+    assert again["why"]["skill_id"] != "py.types" and again["history"][1]["why"]["detail"]["set_aside"] == "py.types"
 
 
-def test_an_unaided_recheck_after_help_is_the_first_counted_observation(ai):
+def test_an_unaided_recheck_after_help_is_the_first_counted_observation(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     send(c, ENTRANCE[0], assisted=True)
     s = send(c, anything(1)).json()
@@ -205,7 +230,8 @@ def test_an_unaided_recheck_after_help_is_the_first_counted_observation(ai):
     assert [x["why"] for x in types["counted"]] == ["independent, new task family"] and len(types["not_counted"]) == 1
 
 
-def test_a_server_recorded_hint_makes_the_turn_assisted_whatever_the_checkbox_says(ai):
+def test_a_server_recorded_hint_makes_the_turn_assisted_whatever_the_checkbox_says(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     before = c.get("/state").json()
     h = c.post("/hint", json={"turn": 0, "plan": PLAN, "code": BROKEN})
@@ -298,7 +324,8 @@ def test_a_new_client_on_the_same_database_resumes_the_same_turn_prompt_and_serv
 
 # (j) delayed assessment, simulated time only
 
-def test_after_a_simulated_day_the_selection_is_a_delayed_review_and_retention_follows_the_result(ai, clock):
+def test_after_a_simulated_day_the_selection_is_a_delayed_review_and_retention_follows_the_result(ai, clock, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     s = entrance(c)
     assert (s["kind"], s["why"]["rule"], s["why"]["skill_id"]) == ("practice", "practice", "py.object_state")
@@ -338,6 +365,7 @@ def test_a_failed_review_saves_nothing_but_the_draft(ai, monkeypatch):
 
 
 def test_a_failed_practice_keeps_the_graded_turn_and_the_retry_does_not_grade_again(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     fake = use(monkeypatch, DemoProvider(fail={"asia_practice"}))
     c = client()
     r = send(c, BROKEN)
@@ -506,7 +534,7 @@ def older_release_state(rows):
         for f, o in row["observations"].items():
             if o["result"] in ("success", "gap"):
                 counts[f][int(o["result"] == "gap")] += 1
-    if len(rows) < len(TASKS):
+    if len(rows) < 4:                          # the diagnostic had four tasks then
         title, prompt, indices = TASKS[len(rows)]
         factors = [FACTORS[i] for i in indices]
     else:
@@ -518,27 +546,21 @@ def stored_rows():
     return [json.loads(r[0]) for r in sql("SELECT body FROM turns ORDER BY turn")]
 
 
-def test_rows_with_a_drill_between_entrance_tasks_stay_readable_by_the_older_release(ai):
+def test_rows_stay_readable_by_the_older_release(ai, monkeypatch):
     c = client()
-    assert send(c, BROKEN).json()["kind"] == "notation_drill"                 # turn 0: entrance task 0, drill comes next
-    for n, code in enumerate(("def area(w, h):\n    return w * h\n", ENTRANCE[1], ENTRANCE[2])):
-        s = send(c, code).json()                                              # turns 1-3: the drill, then entrance tasks 1 and 2
+    for n, code in enumerate(ENTRANCE):
+        s = send(c, code).json()
         assert older_release_state(stored_rows())                             # never raises, whatever the row count
-    rows = stored_rows()
-    assert len(rows) == 4 and [r["task_id"] for r in rows] == ["task:0", "practice:1", "task:1", "task:2"]
-    # the fourth row is followed by entrance task 3: the older release reads exactly that task from the row
-    assert (s["kind"], s["task_id"], s["title"]) == ("entrance", "task:3", TASKS[3][0])
-    assert older_release_state(rows) == (TASKS[3][0], TASKS[3][1], [FACTORS[i] for i in TASKS[3][2]])
-    assert rows[-1]["practice"] == [TASKS[3][0], TASKS[3][1], [FACTORS[i] for i in TASKS[3][2]]] and rows[-1]["practice_pending"] is False
-    # here the same row is still an entrance task with its own id, and the history keeps 'practice' for generated exercises only
-    assert s["history"][3]["practice"] is None and (s["prompt"], s["factors"]) == (TASKS[3][1], [FACTORS[i] for i in TASKS[3][2]])
-    done = send(c, ENTRANCE[3]).json()
-    assert done["history"][4]["task_id"] == "task:3" and done["kind"] == "practice" and done["entrance_done"] == 4
-    assert older_release_state(stored_rows()) == (done["title"], done["prompt"], done["factors"])
+        if n + 1 < len(TASKS):
+            assert stored_rows()[-1]["practice"] == [TASKS[n + 1][0], TASKS[n + 1][1], [FACTORS[i] for i in TASKS[n + 1][2]]]
+            assert s["history"][-1]["practice"] is None and s["practice_pending"] is False      # 'practice' is kept for generated exercises
+    assert (s["kind"], s["entrance_done"]) == ("practice", 10) and [r["task_id"] for r in stored_rows()] == [f"task:{n}" for n in range(10)]
+    assert older_release_state(stored_rows()) == (s["title"], s["prompt"], s["factors"])
     assert all(isinstance(r["practice"], list) and len(r["practice"]) == 3 for r in stored_rows())
 
 
 def test_a_row_left_pending_by_a_provider_failure_stays_readable_by_the_older_release(ai, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     entrance(c, 3)
     fake = use(monkeypatch, DemoProvider(fail={"asia_practice"}))
@@ -561,7 +583,8 @@ def aimed_skills(state, start):
     return [state["history"][i - 1]["why"]["skill_id"] for i in range(start, len(state["history"]))]
 
 
-def test_hints_on_every_turn_do_not_keep_selection_on_one_skill(ai):
+def test_hints_on_every_turn_do_not_keep_selection_on_one_skill(ai, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     entrance(c, 3)
     for n in range(12):                                                       # entrance task 4 and every later turn: hint, then a sound answer
@@ -579,7 +602,8 @@ def test_hints_on_every_turn_do_not_keep_selection_on_one_skill(ai):
     assert "could not be counted" in moved["why"]["reason"] and moved["why"]["skill_id"] != moved["why"]["detail"]["set_aside"]
 
 
-def test_answers_that_cannot_be_graded_do_not_keep_selection_on_one_skill(ai):
+def test_answers_that_cannot_be_graded_do_not_keep_selection_on_one_skill(ai, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     s = entrance(c)
     assert s["why"]["skill_id"] == "py.object_state"
@@ -597,7 +621,8 @@ def test_answers_that_cannot_be_graded_do_not_keep_selection_on_one_skill(ai):
 
 # a syntax drill is about one construct
 
-def test_a_syntax_drill_answered_without_its_construct_is_not_a_counted_success(ai):
+def test_a_syntax_drill_answered_without_its_construct_is_not_a_counted_success(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     s = send(c, BROKEN).json()
     assert (s["kind"], s["why"]["detail"]["tag"]) == ("notation_drill", "def_header")
@@ -627,6 +652,7 @@ def exam_world(monkeypatch, tmp_path, name, code, lead):
     """A fresh database: `lead` clean entrance turns, then one exam-practice answer. Returns (pre-turn state, answer response, /state)."""
     path = tmp_path / name / "asia_tutor.sqlite3"
     path.parent.mkdir()
+    diagnostic(monkeypatch, 4)
     monkeypatch.setattr(asia_tutor, "DB", path)
     monkeypatch.setattr(asia_tutor, "model", DemoProvider())
     c = client()

@@ -31,7 +31,7 @@ All delays in tests and the demo are simulated by moving a patched clock.
 | Prerequisite misdiagnosis | `test_math_evidence.py`, `test_selector_explain.py` |
 | Contradictory extraction | `test_kg_extract.py`, demo C |
 | Uncertainty on sparse evidence | `test_learner_model.py`, `test_selector_explain.py` |
-| Recovery after interruption | `test_core_api.py`, `test_asia_tutor.py`, demo D |
+| Recovery after interruption | `test_core_api.py`, `test_asia_tutor.py`, `test_asia_plan.py`, demo D |
 | Delayed assessment | `test_learner_model.py`, `test_core_api.py`, demo D |
 | Provider failure | `test_ai_adapter.py`, `test_asia_tutor.py` |
 | Private-record isolation | `test_isolation.py`, `test_kg_extract.py` |

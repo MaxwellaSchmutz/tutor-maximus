@@ -154,7 +154,9 @@ def test_python_course_has_six_skills_prerequisites_and_the_entrance_tasks(db):
     assert kgraph.validate(g) == []
     p = registry.profile(db, course_python.COURSE_ID)
     assert p["domain"] == "code" and "syntax" in p["dimension_guide"]["notation"]
-    assert len(p["diagnostic"]) == 4 == len(course_python.TASKS)
+    assert len(p["diagnostic"]) == 10 == len(course_python.TASKS) == len(course_python.PRIMARY)
+    assert all(main in indices for main, (_, _, indices) in zip(course_python.PRIMARY, course_python.TASKS))
+    assert all(set(unit["skills"]) <= set(course_python.FACTORS) for unit in course_python.UNITS)
     for n, (task, (title, prompt, indices)) in enumerate(zip(p["diagnostic"], course_python.TASKS)):
         assert (task["id"], task["title"], task["prompt"]) == (f"task:{n}", title, prompt)
         assert task["skills"] == [course_python.IDS[i] for i in indices] and task["factors"] == [course_python.FACTORS[i] for i in indices]

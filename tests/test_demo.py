@@ -78,10 +78,9 @@ def test_a_ends_with_the_gap_counted_the_helped_success_not_counted_and_the_unai
 def test_b_ends_with_a_parser_decided_gap_then_an_unaided_syntax_success(full):
     body = scenario(full, "B")
     end = body["end_state"]
-    assert [row["what"] for row in end["python_syntax"]["counted"]] == ["Gap, independent attempt on a new task", "Success, independent attempt on a new task"]
-    assert {f: v["n_effective"] for f, v in end["skills"].items()} == {"Algorithm": 1, "Python syntax": 2, "Types and conversion": 0,
-                                                                     "Iteration and indexing": 0, "Object state": 0, "Recursion": 0}
-    assert end["turns"] == 2 and all(v["range_text"].startswith("not enough evidence yet") for v in end["skills"].values())
+    syntax = [row["what"].split(",")[0] for row in end["python_syntax"]["counted"]]
+    assert syntax == ["Gap"] + ["Success"] * 7 + ["Gap", "Success"]         # question 3 was answered with a hint and is not counted
+    assert end["turns"] == 11 and end["open_exercise"].startswith("Study plan step 1")
     steps = {s["action"]: s["key_response_fields"] for s in body["steps"]}
     wrong = steps["Submit a sound plan and Python that does not parse"]
     assert wrong["observations"]["Python syntax"] == "gap" and wrong["graders"]["Python syntax"] == "deterministic"
@@ -130,7 +129,7 @@ def test_e_explains_why_what_counted_what_is_uncertain_and_readiness_for_both_tu
     assert end["math"]["why"]["rule"] in ("diagnostic", "practice", "delayed_review", "independent_check") and end["math"]["why"]["reason"]
     assert end["math"]["goal"]["state"] == "retained" and end["math"]["goal"]["unmet"] == []
     assert any("could not be graded with confidence" in line for line in end["math"]["uncertain_goal"])
-    assert end["python"]["why"]["rule"] == "delayed_review" and end["python"]["not_ready"]["state"] == "not_ready"
+    assert end["python"]["why"]["rule"] == "plan" and end["python"]["not_ready"]["state"] == "not_ready"
     assert "latest counted outcome is a gap" in end["python"]["not_ready"]["unmet"]
     for app in ("math", "python"):
         base = end[app]["baseline"]

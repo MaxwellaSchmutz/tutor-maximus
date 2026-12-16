@@ -1,4 +1,5 @@
 """DeepSeek adapter. Only validated final JSON is used; no raw reasoning is exposed."""
+import copy
 import http.client
 import json
 import time
@@ -14,6 +15,9 @@ class AIUnavailable(Exception):
 
 
 class DeepSeek:
+    thinking = False
+    timeout = 100
+
     def __init__(self, store, key=None, model=None, vision_model=None):
         self.store = store
         self.key = config.KEY if key is None else key
@@ -24,6 +28,12 @@ class DeepSeek:
     @property
     def configured(self):
         return bool(self.key)
+
+    def thorough(self):
+        """The same adapter with the model's reasoning switched on and time to use it. For background work."""
+        slow = copy.copy(self)
+        slow.thinking, slow.timeout = True, 900
+        return slow
 
     def complete(self, purpose, system, context, images=None, max_tokens=3500, _syntax_retry=False):
         if not self.key:
@@ -38,13 +48,15 @@ class DeepSeek:
             {"role": "user", "content": content}],
             "response_format": {"type": "json_object"}, "thinking": {"type": "disabled"},
             "max_tokens": max_tokens, "temperature": 0.3, "stream": False}
+        if self.thinking:       # reasoning is spent from the same token allowance
+            payload.update(thinking={"type": "enabled"}, max_tokens=max(max_tokens, 32000))
         started = time.monotonic()
         status, usage, retry_syntax = "failed", {}, False
         try:
             request = urllib.request.Request("https://api.deepseek.com/chat/completions",
                 data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + self.key,
                                                             "Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=100) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 raw = json.load(response)
             choice = raw["choices"][0]
             if choice.get("finish_reason") != "stop":

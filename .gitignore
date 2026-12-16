@@ -68,6 +68,7 @@
 !/tests/test_predict_eval.py
 !/tests/test_codecheck.py
 !/tests/test_asia_tutor.py
+!/tests/test_asia_plan.py
 !/tests/test_math_evidence.py
 !/tests/test_kg_extract.py
 !/tests/test_core_api.py
