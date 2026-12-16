@@ -747,3 +747,12 @@ def test_backfilled_priors_equal_a_replay_and_the_history_is_read_once(ai, monke
             assert row.prior == {"mean": replayed["mean"], "lo": replayed["lo"], "hi": replayed["hi"], "n_effective": replayed["n_effective"],
                                  "model_version": learner_model.MODEL_VERSION}
     assert sum(len(ledger.observations(db, "python", skill)) for skill in IDS) == sum(len(r["observations"]) for r in rows)
+
+
+def test_format_lays_out_valid_python_and_leaves_the_rest_alone(ai):
+    client = TestClient(asia_tutor.app)
+    ask = lambda code: client.post("/format", json={"code": code}).json()["code"]
+    assert ask("def f( x ):\n  return x+1") == "def f(x):\n    return x + 1\n"
+    assert ask("x = 1\n") == "x = 1\n"
+    assert ask(BROKEN) is None
+    assert client.get("/editor.js").status_code == 200

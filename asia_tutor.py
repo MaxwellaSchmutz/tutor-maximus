@@ -13,6 +13,7 @@ from pathlib import Path
 from contextlib import closing
 from typing import Literal, get_args
 from urllib.parse import urlsplit
+import black
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -66,6 +67,9 @@ class Hint(BaseModel):
     plan: str = Field(default="", max_length=6000)
     code: str = Field(default="", max_length=10000)
     mode: Mode = "guided"
+
+class Code(BaseModel):
+    code: str = Field(max_length=10000)
 
 def connect():
     c=sqlite3.connect(DB,timeout=10)
@@ -370,6 +374,19 @@ def prepare():
 @app.get("/")
 def home():
     return FileResponse(ROOT/"asia_tutor.html")
+
+@app.get("/editor.js")
+def editor():
+    return FileResponse(ROOT/"web"/"vendor"/"codemirror"/"editor.js",headers={"Cache-Control":"no-cache"})
+
+@app.post("/format")
+def format_code(c:Code):
+    # Layout only: text the parser rejects is never touched, and Black checks that the syntax tree is unchanged.
+    if not codecheck.parse(c.code)["ok"]: return dict(code=None)
+    try: text=black.format_file_contents(c.code,fast=False,mode=black.Mode())
+    except black.NothingChanged: text=c.code
+    except Exception: return dict(code=None)     # Black rejects some unusual valid code; formatting is optional
+    return dict(code=text if len(text)<=10000 else c.code)
 
 @app.get("/state")
 def state():

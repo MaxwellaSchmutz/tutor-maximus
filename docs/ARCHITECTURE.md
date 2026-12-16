@@ -72,6 +72,7 @@ Answer keys, learner work and set-aside material are never read by the builder. 
 | `GET /state` | current exercise, estimates, draft. Never calls the model; it is the health check. |
 | `POST /answer` | grades and saves a turn with its ledger rows, then generates the next exercise |
 | `POST /draft`, `/hint`, `/practice` | save a draft; one hint (marks the turn assisted); regenerate a pending exercise |
+| `POST /format` | lays out valid Python with Black; code that does not parse is left alone |
 | `GET /explain`, `/graph` | explanation payload and skill graph |
 
 Learner code is parsed with `ast` and never executed. The parser decides the syntax factor. `codecheck.veto` can lower a claimed success when the tree lacks the construct (no self-call for recursion, no loop for iteration) and can never raise one. Modes: guided, hints, independent, homework, exam. Exam mode withholds feedback, and everything derived from it, until the next submission.

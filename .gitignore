@@ -34,6 +34,8 @@
 !/web/vendor/katex/fonts/*.ttf
 !/web/vendor/katex/fonts/*.woff
 !/web/vendor/katex/fonts/*.woff2
+!/web/vendor/codemirror/
+!/web/vendor/codemirror/*
 !/web/vendor/qrcode-generator/
 !/web/vendor/qrcode-generator/qrcode.mjs
 !/web/vendor/qrcode-generator/LICENSE

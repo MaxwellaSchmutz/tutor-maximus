@@ -33,4 +33,4 @@ python scripts/demo.py --scenario all
 - [Reliability and limits](docs/RELIABILITY.md)
 - [Operations](deploy/OPERATIONS.md)
 
-KaTeX and qrcode-generator are bundled under `web/vendor` with their licenses.
+KaTeX, qrcode-generator and CodeMirror are bundled under `web/vendor` with their licenses.
