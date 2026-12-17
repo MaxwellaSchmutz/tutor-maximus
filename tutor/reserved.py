@@ -17,7 +17,7 @@ import fitz
 
 from .ai import AIUnavailable
 from .db import dumps
-from .materials_state import PROTECTED,READ_STATUSES,not_compared,unread_protected_pages
+from .materials_state import PROTECTED,READ_STATUSES,STRAY_TEXT,digest_reads,not_compared,transcription_reads,unread_protected_pages
 
 
 POLICY=2
@@ -104,7 +104,7 @@ class ReservedProblems:
                 meta['reservation_visual_pages']=visual
                 self.store.execute('UPDATE course_sources SET metadata=? WHERE id=?',(dumps(meta),src['id']))
             for page in self.store.rows("SELECT id,pdf_page,text FROM source_pages WHERE source_id=?",(src['id'],)):
-                if page['text'].strip() and (src['role']=='book' or len(page['text'].strip())>=80) and page['pdf_page'] not in visual:continue
+                if page['text'].strip() and (src['role']=='book' or len(page['text'].strip())>=STRAY_TEXT) and page['pdf_page'] not in visual:continue
                 existing=self.store.one('SELECT status,source_hash FROM source_problem_reads WHERE page_id=?',(page['id'],))
                 if existing and existing['source_hash']==src['hash'] and (existing['status'] in READ_STATUSES or existing['status']=='uncertain' and not self.must_read(src,page)):continue
                 pending.append((src,page))
@@ -133,8 +133,8 @@ class ReservedProblems:
 
     @staticmethod
     def must_read(src,page):
-        """A practice or assessment page without text has nothing to compare a new problem with until it is read."""
-        return src['role'] in PROTECTED and not page['text'].strip()
+        """A practice or assessment page without text of its own has nothing to compare a new problem with until it is read."""
+        return src['role'] in PROTECTED and len(page['text'].strip())<STRAY_TEXT
 
     def machine_readings(self,course_id):
         """Unconfirmed machine readings of practice and assessment pages, as further problems to compare with."""
@@ -142,9 +142,9 @@ class ReservedProblems:
         with self.store.connect() as c:
             tables={r['name'] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'source_digest_units' in tables:
-                rows+=[(r,json.loads(r['body']).get('summary','')) for r in c.execute("SELECT s.id,s.role,p.pdf_page,u.body FROM source_digest_units u JOIN source_pages p ON p.id=u.page_id JOIN course_sources s ON s.id=p.source_id WHERE "+where+" AND u.part_id LIKE '%@visual'",(course_id,*PROTECTED))]
+                rows+=[(r,json.loads(r['body']).get('summary','')) for r in c.execute("SELECT s.id,s.role,p.pdf_page,u.body FROM source_digest_units u JOIN source_pages p ON p.id=u.page_id JOIN course_sources s ON s.id=p.source_id WHERE "+where+" AND u.part_id LIKE '%@visual'",(course_id,*PROTECTED)) if digest_reads(json.loads(r['body']))]
             if 'context_readings' in tables:
-                rows+=[(r,r['proposed']) for r in c.execute("SELECT s.id,s.role,r.page AS pdf_page,r.proposed FROM context_readings r JOIN context_uploads u ON u.id=r.upload_id JOIN course_sources s ON s.id=u.source_id WHERE "+where+" AND r.confirmed=''",(course_id,*PROTECTED))]
+                rows+=[(r,r['proposed']) for r in c.execute("SELECT s.id,s.role,r.page AS pdf_page,r.proposed FROM context_readings r JOIN context_uploads u ON u.id=r.upload_id JOIN course_sources s ON s.id=u.source_id WHERE "+where+" AND r.confirmed=''",(course_id,*PROTECTED)) if transcription_reads(r['proposed'])]
         return [{'id':'%s:%s:reading%d'%(r['id'],r['pdf_page'],n),'source_id':r['id'],'reference':'machine reading','page':r['pdf_page'],'role':r['role'],'text':text[:12000],
                  'signature':signature(text),'literal':clean_math(text).lower(),'terms':terms(text),'numbers':re.findall(r'\d+',clean_math(text))} for n,(r,text) in enumerate(rows) if text.strip()]
 
@@ -177,7 +177,7 @@ class ReservedProblems:
             for page in pages:
                 offsets.append((len(text),page));text+=page['text']+'\n'
                 read=read_map.get(page['id'])
-                needs_read=not page['text'].strip() or (src['role']!='book' and len(page['text'].strip())<80) or page['pdf_page'] in meta.get('reservation_visual_pages',[])
+                needs_read=not page['text'].strip() or (src['role']!='book' and len(page['text'].strip())<STRAY_TEXT) or page['pdf_page'] in meta.get('reservation_visual_pages',[])
                 if needs_read and (not read or read['source_hash']!=src['hash'] or read['status'] not in READ_STATUSES and (read['status']!='uncertain' or self.must_read(src,page))):
                         raise AIUnavailable('Reserved source questions are being indexed. Retry after the source reading completes.')
                 if read and read['source_hash']==src['hash'] and read['status']=='readable':

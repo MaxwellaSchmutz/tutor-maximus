@@ -90,8 +90,8 @@ The plan orders practice only. Syntax drills, unaided rechecks and due reviews s
 - `POST /api/courses/{id}/chat-session/diagnostic`: a starting-point check of up to five skills. Records evidence, never sets a goal status.
 - `POST .../mode`: switch mode (LEARN, PROVE, QUIZ, EXAM, HOMEWORK) or set `hint_level`.
 - The chat context sent to the model carries the selector's recommendation, tentative hypotheses and compact evidence cards.
-- When no problem is open and the learner names no topic, the application chooses the next question (`Conversation._choose`): the selector's pick within the learner's goal, stored with its reason in `state['why']`. A success with help is followed by one unaided question, "Start review" forces the due skill, and a skill chosen twice without a counted success is passed over once.
-- Unread material never changes what an answer counts for. Only a practice or assessment page with no text and no machine reading blocks a generated problem; other gaps are saved as `not_compared` in the observation's `detail` (`materials_state.py`).
+- When no problem is open and the learner names no topic, the application chooses the next question (`Conversation._choose`): the selector's pick within the learner's goal, stored with its reason in `state['why']`. A success with help is followed by one unaided question, a request the learner adds to an answer wins over the pick, "Start review" forces the due skill (leaving homework mode, a lesson or a check, with the open problem parked), and a skill chosen twice without a counted success is passed over once.
+- Unread material never changes what an answer counts for. Only a practice or assessment page with no text of its own (under 80 characters beside an unread image counts as none) and no usable machine reading blocks a generated problem; other gaps are saved as `not_compared` in the observation's `detail` (`materials_state.py`).
 - The goal loop's own exit gate still sets goal status. The core's `readiness-1` rule is advisory and shown beside it.
 
 ## Storage and failure rules

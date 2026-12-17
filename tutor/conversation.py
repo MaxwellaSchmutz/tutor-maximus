@@ -95,12 +95,19 @@ END_CHECK=re.compile(r"\b(?:stop|end|quit|leave|cancel|exit|close|abandon|skip)\
 CHECK_CLOSED='The starting-point check is closed. The questions you answered stay as evidence.'
 
 STUCK=2        # questions chosen in a row for one skill without a counted success before the next choice passes it over
-GO_ON=re.compile(r"\b(?:next|another|problem|question|exercise|task|start|begin|continue|ready|practi[cs]e|what (?:should|do|can) (?:i|we)|what now|you (?:pick|choose|decide))\b",re.I)
+GO_ON=re.compile(r"""\b(?:next|another|problem|question|exercise|task|start|begin|continue|ready|practi[cs](?:e|ing)|move on|one more|what else|keep (?:going|working|studying)
+    |(?:do|try|want|give me) (?:(?:some|a few) )?more|what (?:should|do|can) (?:i|we)|what (?:now|to (?:do|study|work on|try))|you (?:pick|choose|decide))\b""".replace('\n    ',''),re.I)
 GO_AHEAD=re.compile(r"\s*(?:yes|yeah|yep|sure|ok|okay|please|go ahead|ready)(?:\s*,?\s*please)?\s*[.!]*\s*",re.I)
+# Phrases a message may hold and still leave the choice open. Their words alone could mean something else, so they are not in PLAIN_WORDS.
+OPEN_PHRASES=re.compile(r"\b(?:on my own|without (?:any )?(?:help|hints|cues)|(?:i )?(?:don't|dont|do not) know(?= (?:what|where)\b)|not sure(?= (?:what|where)\b)|(?:done|finished)(?=\s*(?:[.,;!?]|and\b|$)))",re.I)
 PLAIN_WORDS=set('''ok okay yes yeah yep sure please thanks thank you great good cool alright so then now and i im am we me us let lets go going ready start
     begin continue keep carry on next another new different fresh more one a an the some something anything any give get show send pick choose decide
-    what whats is should do can could will would like want to work study practice practise learn try problem problems question questions exercise
-    exercises task tasks with for of it up today first whatever best'''.split())
+    what whats where is should do can could will would like want to work working study studying practice practise practicing practising learn try else few move topic
+    problem problems question questions exercise exercises task tasks with for of it up today first whatever best'''.split())
+NEW_WORK=re.compile(r"\b(?:another|next|new|different|fresh|more|one|give|get|show|send|pick|choose|decide|problems?|questions?|exercises?|tasks?)\b",re.I)
+# The learner names their own next work, possibly after an answer in the same message.
+TASK_WORD=r"(?:problems?|questions?|exercises?|examples?|topics?|practi[cs]e|hints?)"
+OWN_REQUEST=re.compile(r"""\b(?:give|show|send|ask|teach|tell|help|quiz|test|walk) (?:me|us)\b|\b(?:can|could|may|would|will) (?:you|we|i)\b|\bi(?:'d| would) (?:like|prefer|rather)\b|\bi want\b(?! to (?:show|prove)\b)|\bi need (?:a|an|some|more|help)\b|\blet(?:'s| us) (?:do|try|work|practi[cs]e|move|go|switch|look|study|review|start|continue|keep)\b|\b(?:how|what) about\b|\bmov(?:e|ing) on\b|\b(?:now|next|another|new|different|more|guided|easier|harder)\b.{0,60}\b"""+TASK_WORD+r"""\b|\b"""+TASK_WORD+r"""\b.{0,30}\bplease\b|^\s*(?:(?:and|then|now|ok|okay|please),? )*(?:teach|explain|work through|practi[cs]e|switch to|(?:go )?(?:back|on) to|next\b)""",re.I)
 START_REVIEW=re.compile(r"\s*start (?:a cold|a delayed|the delayed|my delayed)\s+review\b[^:]*(?::\s*(.+?))?\s*",re.I|re.S)
 NEXT_QUESTION={
     True:'as a statement only, with practice_type independent and no method, hint, example or definition. Make the visible message exactly that question.',
@@ -109,9 +116,24 @@ NEXT_QUESTION={
 
 def asks_what_next(text):
     """True when a message only asks to go on and leaves the choice to the tutor. Any word about a topic, a problem or another wish is the learner's own choice."""
-    plain=re.sub(r"'(?:s|m|d|ll|re|ve)\b",'',re.sub(r'\b(?:on my own|without (?:any )?(?:help|hints|cues))\b',' ',text.replace('\u2019',"'"),flags=re.I),flags=re.I)
+    plain=re.sub(r'\b(?:quiz|test) me\b','next question',text.replace('’',"'"),flags=re.I);asked=plain
+    plain=re.sub(r"'(?:s|m|d|ll|re|ve)\b",'',OPEN_PHRASES.sub(' ',plain),flags=re.I)
     words=set(re.findall(r'\w+',plain.casefold()))
-    return bool(words and GO_ON.search(text) and words<=PLAIN_WORDS and not re.search(r'''[^\w\s.,!?;:'"-]''',plain))
+    return bool(words and GO_ON.search(asked) and words<=PLAIN_WORDS and not re.search(r'''[^\w\s.,!?;:'"-]''',plain))
+
+
+def own_request(text):
+    """The part of a message in which the learner asks for particular work, or ''. A plain "give me another problem" is not one."""
+    for clause in re.split(r'[.!?;\n]+',text.replace('’',"'")):
+        match=OWN_REQUEST.search(clause)
+        if match and not asks_what_next(clause) and not asks_what_next(clause[match.start():]):return clause[match.start():]
+    return ''
+
+
+def wants_guidance(text):
+    """The learner asks for practice with help."""
+    text=re.sub(r"\b(?:without|no) (?:any )?(?:help|hints?|cues|guidance)\b",' ',text,flags=re.I)
+    return bool(re.search(r'\b(?:hints?|help|guid\w*|together|walk|work(?:ing)? through|with me|step by step)\b',text,re.I))
 
 
 def wants_independent(text):
@@ -1575,7 +1597,7 @@ class Conversation:
                         tasks=state.setdefault('homework_statements',[])
                         if state['current_problem'] not in tasks:tasks.append(state['current_problem'])
                         state['awaiting_homework_statement']=False
-                if row['mode']=='HOMEWORK' and message and (identified or state.get('awaiting_homework_statement') and len(message)>20 or re.search(r'\b(?:assigned problem|exercise|prove|show that|determine whether|solve)\b',message,re.I) or not state.get('homework_statements') and len(message)>40):
+                if row['mode']=='HOMEWORK' and message and not START_REVIEW.fullmatch(message) and (identified or state.get('awaiting_homework_statement') and len(message)>20 or re.search(r'\b(?:assigned problem|exercise|prove|show that|determine whether|solve)\b',message,re.I) or not state.get('homework_statements') and len(message)>40):
                     tasks=state.setdefault('homework_statements',[])
                     if message not in tasks:tasks.append(message)
                     if len(message)>40:state['awaiting_homework_statement']=False
@@ -1683,6 +1705,20 @@ class Conversation:
                     'problem_started':bool(saved and saved['first_answer']),'uncued':False,'detour':deepcopy(entry.get('detour')),'parked_problems':items})
             respond('Back to the parked problem:\n\n'+parked[number-1]['current_problem'],restore_parked)
             return
+        if START_REVIEW.fullmatch(learner_text) and (mode!='EXAM' or state.get('exam_submitted')) and self._due_review(row['course_id'],self.core(row['course_id']),learner_text):
+            # A due review the learner starts comes first: what is open is kept under For later, and homework mode, a lesson or a check ends.
+            with self.store.transaction() as c:
+                live=self.row(sid,c=c);st=live['state'];lesson=st.get('detour') or {}
+                saved={'current_problem':lesson.get('parent_problem',''),'context_id':lesson.get('parent_context_id'),'episode_id':lesson.get('parent_episode_id'),
+                    'last_justified':lesson.get('last_justified',''),'next_obstacle':lesson.get('parent_obstacle','')} if lesson else {k:st.get(k) for k in ('current_problem','context_id','episode_id','last_justified','next_obstacle')}
+                if saved['current_problem'] and (lesson.get('parent_status','open') if lesson else st.get('problem_status'))=='open':
+                    st.setdefault('parked_problems',[]).append({**saved,'parked_at':now,'reason':'review started'})
+                if self._diagnostic(st)[0]:st['diagnostic']['closed']=True
+                st.update({'current_problem':'','problem_status':'none','episode_id':None,'context_id':uid('context_'),'last_justified':'','next_obstacle':'',
+                    'detour':None,'problem_started':False,'uncued':False})
+                mode=mode if mode in ('PROVE','QUIZ') else 'LEARN'
+                c.execute('UPDATE chat_sessions SET mode=?,state=?,revision=revision+1,updated=? WHERE id=?',(mode,dumps(st),now,sid))
+            row=self.row(sid);state=row['state']
         if mode=='LEARN' and self._diagnostic(state,mode)[0] and END_CHECK.search(learner_text) and len(learner_text.split())<=12:
             def end_check(st,c):
                 st['diagnostic']['closed']=True
@@ -1884,6 +1920,8 @@ class Conversation:
             navigation=affirmative_navigation(learner_text)
             plan_request=bool(re.search(r'\b(?:park|skip|postpone|tomorrow|move on|next topic|next section|reorder|prioriti[sz]e|focus on|go back|resume|return to|add (?:a |the )?(?:topic|section|chapter)|change (?:the |my |today\W*s )?(?:plan|goal|topic|subject)|switch (?:to|topics)|(?:do not|don\W*t)\s+(?:study|cover|include|practice|start|touch|review))\b',navigation,re.I))
             independent_request=mode=='LEARN' and wants_independent(navigation)
+            if independent_request and state.get('current_problem') and state.get('problem_status')=='open' and asks_what_next(learner_text) and not NEW_WORK.search(learner_text):
+                independent_request=False      # "Let me continue on my own" keeps the open problem
             # A running starting-point check: is the open problem one of its questions, still unanswered, and which skill comes next?
             diag,target=self._diagnostic(state,mode)
             awaiting=bool(diag) and bool(state.get('episode_id')) and (state.get('why') or {}).get('episode_id')==state.get('episode_id') and not state.get('problem_started')
@@ -1901,6 +1939,7 @@ class Conversation:
             # message complete it: (its skill if known, whether it had help or feedback). Work the learner brought or picked is left alone.
             opened=bool(state.get('current_problem') and state.get('problem_status')=='open');recheck=state.get('recheck')
             choice=solved=core=None;pose=False
+            wish=own_request(learner_text);guidance=wants_guidance(wish if opened else learner_text)
             if not diag and not leaving_check and not submit_exam and mode in ('LEARN','PROVE','QUIZ') and not state.get('detour'):
                 core=self.core(row['course_id']);choice=self._due_review(row['course_id'],core,learner_text);pose=bool(choice)
                 if not choice and (asks_what_next(learner_text) and (not opened or explicit_new_problem or independent_request)
@@ -1912,7 +1951,8 @@ class Conversation:
                     if posed or current_episode.get('source')=='generated':
                         mapped=self.store.one('SELECT goal_id FROM chat_episode_skill WHERE episode_id=? AND verified=1',(state['episode_id'],))
                         solved=((posed.get('decision') or {}).get('skill_id') or (mapped or {}).get('goal_id'),help_request or bool(state.get('problem_started')) or bool(json.loads(current_episode.get('assistance') or '[]')))
-                        if solved[0]:choice=self._choose(row,core,solved)
+                        if wish:pass      # the learner said what comes after this answer
+                        elif solved[0]:choice=self._choose(row,core,solved)
                         elif solved[1]:choice={'decision':None,'skill':None,'unaided':True,'successes':0}
                 if choice and (mode in INDEPENDENT or pose and independent_request):choice['unaided']=True
             input_data={'course':ctx['course'],'daily_goal':row['goal'],'daily_scope':row['scope'],'mode':mode,
@@ -1930,7 +1970,7 @@ class Conversation:
                 'practice_instructions':'For a fresh uncued task requested by the learner, set practice_type independent, give only its exact problem statement and no cues. A later cold recheck is delayed_review. For guided, assisted, correct or incorrect attempts too, identify a specific goal and requirement only if the exact supplied course requirement is actually assessed by this task; otherwise omit both.'}
             if state.get('hint_level')=='minimal':input_data['hint_policy']=MINIMAL_HINTS
             if choice:input_data['next_question']=self._next_question(choice,pose)
-            elif recheck and core and not opened and mode=='LEARN':
+            elif recheck and core and not opened and mode=='LEARN' and not guidance:
                 again_choice=self._upcoming(row,core)
                 if again_choice and again_choice['skill']['goal_id']==recheck:input_data['next_question']=self._next_question(again_choice,None)
             if diag:
@@ -1980,15 +2020,25 @@ class Conversation:
                     # Only then: a problem the tutor writes after the learner has gone on to other work is not a check question.
                     diag_next=bool(diag and following and generated and proposed.get('detour_action')!='start' and (awaiting and proposed.get('intent')=='answer' or between_checks))
                     completes=proposed.get('intent')=='answer' and proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete'
+                    told=choice      # what the tutor was told; a choice made after its reply can only be offered
                     if solved and not solved[0] and completes and self._specific_requirement(row['course_id'],proposed):
                         # Only the reply could say which skill the completed problem practised.
-                        solved=(proposed['skill_goal_id'],solved[1]);choice=self._choose(row,core,solved)
+                        solved=(proposed['skill_goal_id'],solved[1])
+                        if not wish:choice=self._choose(row,core,solved)
                     if pose and not generated and attempt<max_attempts-1:
                         raise AIUnavailable('Ask the question in next_question: put its complete text in generated_problem.')
-                    chosen_next=bool(choice and generated and generated!=current and proposed.get('detour_action')!='start' and (pose or completes))
+                    other_skill=pose and proposed.get('skill_goal_id') and proposed['skill_goal_id']!=choice['skill']['goal_id']
+                    if other_skill and attempt<max_attempts-1:
+                        raise AIUnavailable('The new question must assess next_question.skill, not another skill.')
+                    chosen_next=bool(told and generated and generated!=current and proposed.get('detour_action')!='start' and (pose or completes))
+                    # The reason is saved only for the skill the question was asked for.
+                    reason=choice if chosen_next and not other_skill and choice and choice['skill'] and (told['skill'] or choice['skill']['goal_id']==solved[0]) else None
                     # The learner went on to the skill whose last success had help: the next question on it is the check without help.
                     again=bool(not choice and recheck and generated and not opened and mode=='LEARN' and proposed.get('skill_goal_id')==recheck
-                        and not help_request and not re.search(r'\b(?:guid\w*|together|walk)\b',learner_text,re.I))
+                        and not help_request and not guidance)
+                    if again:
+                        reason=self._choose(row,core,(recheck,True))
+                        if reason and reason['skill']['goal_id']!=recheck:reason=None
                     if generated and current and state.get('problem_status')=='open' and generated!=current and proposed.get('detour_action')!='start' and not (plan_request or independent_request or diag_next or chosen_next or proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete'):
                         raise AIUnavailable('The current problem must be preserved before starting another.')
                     # The learner's established Math 290 case: k=y is already
@@ -2004,7 +2054,7 @@ class Conversation:
                             'problem_status':'open','assistance':'none'})
                     proposed_type=proposed.get('practice_type','guided')
                     if proposed_type not in ('guided','independent','delayed_review'):raise AIUnavailable('The practice type could not be checked.')
-                    learning_uncued=mode=='LEARN' and bool(generated) and (independent_request or diag_next or again or chosen_next and choice['unaided'] or proposed_type in ('independent','delayed_review') and proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete')
+                    learning_uncued=mode=='LEARN' and bool(generated) and (independent_request or diag_next or again or chosen_next and told['unaided'] or not guidance and proposed_type in ('independent','delayed_review') and proposed.get('correctness')=='correct' and proposed.get('problem_status')=='complete')
                     independent_new=(mode in INDEPENDENT and (bool(generated) or not state.get('current_problem')) or learning_uncued) and proposed.get('detour_action')!='start' and not submit_exam
                     if (mode=='LEARN' and current and state.get('problem_status')=='open'
                         and not state.get('detour') and proposed.get('detour_action')=='none'
@@ -2013,7 +2063,7 @@ class Conversation:
                         proposed['reply']+='\n\nBack to the saved question:\n\n'+current
                     visible,citations,problem=self._review(eval_row,proposed,context,first_attempt=independent_new)
                     proposed['_learning_uncued']=learning_uncued;proposed['_diagnostic_next']=diag_next
-                    proposed['_choice']=(choice if chosen_next and choice['skill'] else self._choose(row,core,(recheck,True)) if again else None) if problem else None
+                    proposed['_choice']=reason if problem else None
                     break
                 except AIUnavailable as exc:
                     failure=[str(exc)]+list(getattr(exc,'feedback',[]) or [])[:4]

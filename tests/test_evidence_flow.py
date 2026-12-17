@@ -146,6 +146,59 @@ def test_a_machine_reading_of_a_scanned_sheet_is_compared_with_new_problems(star
         guard.check(course, {"questions": [{"prompt": "Consider this. " + SHEET}]})
 
 
+def digest(summary, **fields):
+    return lambda context: {"units": [{"id": p["id"], "summary": summary, "topics": [], "definitions": [], "exercise_refs": [], "uncertainties": [], **fields}
+                                      for p in context["parts"]]}
+
+
+@pytest.mark.parametrize("fields", [{"uncertainties": ["whole page illegible"]}, {"readable": False, "topics": ["unknown"]}])
+def test_a_reading_that_only_says_the_page_is_illegible_still_blocks(start, fields):
+    app, client, ai = start
+    course = new_course(client)
+    ai.script["source_digest_flash"] = digest("The scan is too blurred to read.", **fields)
+    sheet = upload(client, course, "sheet.pdf", page_with_figure(), "practice")
+    mapped(app, client, course)
+    guard, questions = app.state.study.reserved, {"questions": [{"prompt": "Decide whether nine divides eighty-one."}]}
+    assert guard.machine_readings(course) == []
+    with pytest.raises(AIUnavailable, match="have not been read"):
+        guard.check(course, questions)
+    # A transcription of nothing but markers is no reading either; a real one is.
+    for proposed, unread in (("[?] [?]\n[?]", 1), (SHEET, 0)):
+        app.state.store.execute("INSERT OR REPLACE INTO context_readings VALUES (?,?,?,?,?)", (sheet["id"], 1, proposed, "", time.time()))
+        with app.state.store.connect() as c:
+            assert len(materials_state.unread_protected_pages(c, course)) == unread
+
+
+def test_a_doubt_about_one_symbol_does_not_undo_a_reading(start):
+    app, client, ai = start
+    course = new_course(client)
+    ai.script["source_digest_flash"] = digest(SHEET, exercise_refs=["Question 1"], uncertainties=["one subscript in question 1"])
+    upload(client, course, "sheet.pdf", page_with_figure(), "practice")
+    mapped(app, client, course)
+    assert [r["text"] for r in app.state.study.reserved.machine_readings(course)] == [SHEET]
+    assert app.state.study.reserved.scan_sources(course) == 0
+
+
+def test_a_scan_with_only_a_stamp_of_text_blocks_until_a_machine_has_read_it(start):
+    app, client, ai = start
+    course = new_course(client)
+    ai.fail.add("source_digest_flash")
+    upload(client, course, "cam.pdf", page_with_figure("Scanned with CamScanner"), "practice")
+    mapped(app, client, course)
+    guard = app.state.study.reserved
+    with pytest.raises(AIUnavailable, match="have not been read"):
+        guard.scan_sources(course)
+    ai.fail.clear()
+    ai.script["source_digest_flash"] = digest(SHEET)
+    app.state.source_digests.enqueue_course(course, retry=True)
+    mapped(app, client, course)
+    assert guard.scan_sources(course) == 0
+    # A short sheet that is all text has nothing unread on it.
+    upload(client, course, "short.txt", b"1. Show that 4 is even.", "practice")
+    mapped(app, client, course)
+    assert guard.scan_sources(course) == 0
+
+
 def test_the_goal_loop_and_its_topic_count_beside_a_figure_and_stop_at_an_unreadable_sheet(start):
     app, client, ai = start
     store = app.state.store
@@ -216,9 +269,22 @@ def sent_question(ai):
 @pytest.mark.parametrize("text,free", [
     ("What should I work on next?", True), ("next", True), ("Give me another problem, please.", True), ("I'm ready", True), ("You choose.", True),
     ("Teach me composition", False), ("next, injectivity", False), ("What is a function?", False), ("I have a question", False), ("ok", False),
-    ("Skip this", False), ("Let's do problem 5", False), ("f(x)=x", False), ("next ∀", False)])
+    ("Skip this", False), ("Let's do problem 5", False), ("f(x)=x", False), ("next ∀", False),
+    ("Let's move on", True), ("next topic", True), ("I'm done, what's next?", True), ("ok what else?", True), ("Can we do some more?", True),
+    ("Let's keep practicing", True), ("Quiz me", True), ("Test me", True), ("I don't know what to do", True), ("Where should I start?", True),
+    ("I'm done", False), ("I'm done with practice for today", False), ("Quiz me on composition", False), ("Move on to composition", False),
+    ("I don't want to continue", False), ("something else please", False), ("I don't know", False)])
 def test_only_a_message_without_a_wish_of_its_own_leaves_the_choice_to_the_application(text, free):
     assert conversation_module.asks_what_next(text) is free
+
+
+@pytest.mark.parametrize("text,asked", [
+    ("If 2a=2b then a=b so injective. Now give me a guided surjectivity problem with hints.", True), ("a=b. Next, teach me composition.", True),
+    ("So a=b, and can we do surjectivity now?", True), ("a=b. Now a surjectivity problem, please", True),
+    ("If 2a = 2b then a = b, so it is injective.", False), ("a=b. Next question please", False), ("So a=b, now give me another problem", False),
+    ("Let us take x = 2. Then f(x) = 4.", False)])
+def test_a_request_in_the_same_message_as_an_answer_is_recognised(text, asked):
+    assert bool(conversation_module.own_request(text)) is asked
 
 
 def test_without_a_choice_of_the_learners_own_the_selector_picks_the_question(start):
@@ -268,6 +334,69 @@ def test_a_guided_success_is_followed_by_one_unaided_question_that_counts(start)
     assert [(o.skill_id, o.outcome, o.condition) for o in overall(app)] == [(GOAL, "success", "assisted"), (GOAL, "success", "independent_unfamiliar")]
 
 
+SURJECTIVE = "Decide whether g(n) = n + 7 is surjective on the integers."
+
+
+def test_a_request_sent_with_a_completing_answer_beats_the_applications_choice(start):
+    app, client, ai = start
+    sid = open_thread(app)
+    ai.script["conversation_reply"] = issues("Decide whether h(n) = 2n is injective on the integers.")
+    say(client, sid, "Teach me injectivity", "topic")
+    ai.script["conversation_reply"] = graded(skill_goal_id=GOAL, reply="Yes. Hint: solve g(n) = m.\n\n" + SURJECTIVE, generated_problem=SURJECTIVE, practice_type="independent")
+    view = say(client, sid, "If 2a=2b then a=b so injective. Now give me a guided surjectivity problem with hints.", "both")
+    now = state(app)
+    assert sent_question(ai) is None and "Hint:" in view["messages"][-1]["content"]
+    assert (now["current_problem"], now["uncued"]) == (SURJECTIVE, False) and (now.get("why") or {}).get("episode_id") != now["episode_id"]
+    assert [(o.skill_id, o.outcome) for o in overall(app)] == [(GOAL, "success")]           # the answer itself still counts for what it is
+
+
+def test_more_practice_with_hints_after_a_guided_success_stays_guided(start):
+    app, client, ai = start
+    sid = open_thread(app, recheck=GOAL)
+    problem = "Decide whether k(n) = 3n is injective on the integers."
+    ai.script["conversation_reply"] = {**issues(problem)({}), "reply": "Hint: compare two inputs.\n\n" + problem, "skill_goal_id": GOAL}
+    view = say(client, sid, "Work through one more injectivity example with me, with hints please", "more")
+    assert sent_question(ai) is None and state(app)["uncued"] is False and "Hint:" in view["messages"][-1]["content"]
+    # Without that wish the next question on the skill is the check without help, and the saved reason is about that skill.
+    app.state.store.execute("UPDATE chat_sessions SET state=json_set(state,'$.recheck',?,'$.problem_status','complete') WHERE id=?", (GOAL, sid))
+    ai.script["conversation_reply"] = {**issues("Decide whether k(n) = 5n is injective on the integers.")({}), "skill_goal_id": GOAL}
+    say(client, sid, "One about injectivity", "plain")
+    assert state(app)["uncued"] is True and state(app)["why"]["decision"]["skill_id"] == GOAL
+
+
+@pytest.mark.parametrize("text", ["Let me continue on my own", "I'm ready to start on my own", "Let me continue without hints"])
+def test_continuing_alone_keeps_the_open_problem(start, text):
+    app, client, ai = start
+    own = "Find the composite of two synthetic maps on {1, 2}."
+    sid = open_thread(app, problem=own)
+    say(client, sid, text, "alone")
+    assert not (sent_question(ai) or {}).get("pose_now")
+    assert (state(app)["current_problem"], state(app)["problem_status"], state(app)["parked_problems"]) == (own, "open", [])
+    say(client, sid, "Give me another problem without help", "other")                # asking for another one still leaves it
+    assert state(app)["uncued"] is True and [p["current_problem"] for p in state(app)["parked_problems"]] == [own]
+
+
+def test_the_saved_reason_is_only_for_the_skill_that_was_asked_for(start):
+    app, client, ai = start
+    sid, late = open_thread(app), "m290.surjectivity_proofs"
+    ai.script["conversation_reply"] = issues("Decide whether g(n) = 2n is surjective on the integers.")
+    say(client, sid, "Give me a surjectivity problem without help", "topic")
+    # Which skill it was is known only from this reply, so the tutor wrote its question without seeing the application's choice.
+    ai.script["conversation_reply"] = graded(skill_goal_id=late, reply="Yes.\n\n" + SURJECTIVE, generated_problem=SURJECTIVE)
+    say(client, sid, "No: 1 is not of the form 2n.", "answer")
+    now = state(app)
+    assert sent_question(ai) is None and now["current_problem"] == SURJECTIVE and (now.get("why") or {}).get("episode_id") != now["episode_id"]
+
+
+def test_a_question_on_another_skill_is_sent_back_and_never_given_the_chosen_reason(start):
+    app, client, ai = start
+    sid = open_thread(app)
+    skill = app.state.conversation.core("math290")["decision"]["skill_id"]
+    ai.script["conversation_reply"] = {**issues(SURJECTIVE)({}), "skill_goal_id": next(g["id"] for g in goals290.goals(app.state.store, "math290") if g["id"] != skill)}
+    say(client, sid, "Next question", "ask")
+    assert purposes(ai).count("conversation_reply") == 2 and not (state(app).get("why") or {}).get("decision")
+
+
 def test_a_corrected_answer_is_not_taken_for_an_unaided_success(start):
     app, client, ai = start
     sid = open_thread(app)
@@ -291,6 +420,28 @@ def test_start_review_forces_the_due_skill(start):
     say(client, sid, "Start a cold review, without help, for: " + label, "review")
     assert sent_question(ai)["skill"]["goal_id"] == GOAL and sent_question(ai)["pose_now"] is True
     assert (state(app)["why"]["decision"]["rule"], state(app)["why"]["decision"]["skill_id"]) == ("delayed_review", GOAL) and state(app)["uncued"] is True
+
+
+@pytest.mark.parametrize("where", ["homework", "lesson", "offer", "check"])
+def test_start_review_also_works_in_homework_a_lesson_and_a_check(start, where):
+    app, client, ai = start
+    parent = "Prove that the assigned synthetic map is bijective."
+    lesson = {"parent_problem": parent, "parent_context_id": "c", "parent_episode_id": None, "parent_status": "open", "topic": "maps", "problem": ""}
+    extra = {"homework": {"mode": "HOMEWORK", "problem": parent, "homework": parent},
+             "lesson": {"problem": "What is a map?", "detour": {**lesson, "phase": "learning"}}, "offer": {"detour": {**lesson, "phase": "proposed"}},
+             "check": {"problem": parent, "diagnostic": {"index": 0, "skills": [{"id": "m290.relation_diagrams", "label": "Relations", "reason": ""}]}}}[where]
+    sid = open_thread(app, **extra)
+    observe(app.state.store, GOAL, "a1", created=time.time() - 3 * DAY)
+    label = app.state.conversation.core("math290")["graph"]["nodes"][GOAL]["label"]
+    say(client, sid, "Start a cold review, without help, for: " + label, "review")
+    now = state(app)
+    assert (now["why"]["decision"]["rule"], now["why"]["decision"]["skill_id"], now["why"]["episode_id"]) == ("delayed_review", GOAL, now["episode_id"])
+    assert now["uncued"] is True and now["detour"] is None and app.state.conversation.row(sid)["mode"] == "LEARN"
+    assert [p["current_problem"] for p in now["parked_problems"]] == [parent]
+    assert not now.get("homework_statements") and (where != "check" or now["diagnostic"]["closed"])
+    ai.script["conversation_reply"] = graded()
+    say(client, sid, "A complete valid argument.", "answer")
+    assert [(o.skill_id, o.condition) for o in overall(app)] == [(GOAL, "independent_unfamiliar")]
 
 
 def test_one_skill_does_not_repeat_for_ever(start):

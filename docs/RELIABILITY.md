@@ -50,7 +50,7 @@ All delays in tests and the demo are simulated by moving a patched clock.
 - A graph built from uploads is machine-made and unreviewed.
 - The Python tutor has no upload path.
 - The application chooses the skill of the next chat question; the model words it. Whether the question really tests that skill is checked by a model when the answer is graded.
-- A problem may resemble a page nobody has read. The evidence still counts and carries a `not_compared` note naming the source. A scanned practice page with only a machine reading is compared with that reading, which may be a summary.
+- A problem may resemble a page nobody has read. The evidence still counts and carries a `not_compared` note naming the source. A scanned practice page with only a machine reading is compared with that reading, which may be a summary. A scan whose page carries 80 or more characters of stray text is taken as read.
 - The readiness rule is implemented in both `learner_model.readiness` and `selector.ready`; a test keeps them in agreement.
 
 ## Check it yourself
