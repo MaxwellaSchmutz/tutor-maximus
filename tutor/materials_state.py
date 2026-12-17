@@ -1,9 +1,13 @@
-﻿"""Conservative evidence handling while course materials are incomplete."""
-import json
-from .db import dumps
+"""What is still unread in a course's materials.
 
+An unread page never changes what a learner's own work shows. It matters only for copies: a generated
+problem cannot be compared with a page nobody has read. A practice or assessment page with no text and
+no machine reading blocks generation; any smaller gap is a note kept with the evidence.
+"""
 
 INCOMPLETE_STATUSES=('uploading','indexing','partial','unreadable','failed','cancel_requested')
+PROTECTED=('practice','assessment')
+READ_STATUSES=('readable','blank','work_only','no_question')   # of source_problem_reads: the page's questions are known
 
 
 def incomplete_materials(c, course_id):
@@ -24,31 +28,22 @@ def incomplete_materials(c, course_id):
     return result
 
 
-def taint_active(c,course_id,now):
-    """Remember incompleteness during an active task even after files recover."""
-    tables={r['name'] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if 'chat_sessions' in tables:
-        for session in c.execute("SELECT id,state FROM chat_sessions WHERE course_id=? AND status!='ended'",(course_id,)).fetchall():
-            state=json.loads(session['state']);pending=state.get('pending') or {}
-            if state.get('episode_id') and state.get('problem_status')=='open':
-                ids=state.setdefault('deferred_tainted_episodes',[])
-                if state['episode_id'] not in ids:ids.append(state['episode_id'])
-            if pending.get('event_id'):
-                ids=state.setdefault('deferred_tainted_events',[])
-                if pending['event_id'] not in ids:ids.append(pending['event_id'])
-            c.execute('UPDATE chat_sessions SET state=?,revision=revision+1,updated=? WHERE id=?',(dumps(state),now,session['id']))
-    if 'study_sessions' in tables:
-        cols={r['name'] for r in c.execute('PRAGMA table_info(study_sessions)')}
-        if {'course_id','status','id','state'}<=cols:
-            for session in c.execute("SELECT id,status,state FROM study_sessions WHERE course_id=? AND status NOT IN ('closed','complete','suspended')",(course_id,)).fetchall():
-                state=json.loads(session['state']);pack_id=state.get('pack_id')
-                if pack_id and 'study_questions' in tables:
-                    ids=state.setdefault('incomplete_material_question_ids',[])
-                    for q in c.execute('SELECT id FROM study_questions WHERE session_id=? AND pack_id=?',(session['id'],pack_id)).fetchall():
-                        if q['id'] not in ids:ids.append(q['id'])
-                if session['status']=='preparing':state['incomplete_material_generation']=True
-                c.execute('UPDATE study_sessions SET state=? WHERE id=?',(dumps(state),session['id']))
-    if 'assignments' in tables:
-        for assignment in c.execute('SELECT id,settings FROM assignments WHERE course_id=? AND closed=0',(course_id,)).fetchall():
-            settings=json.loads(assignment['settings']);settings['deferred_evidence_tainted']=True
-            c.execute('UPDATE assignments SET settings=? WHERE id=?',(dumps(settings),assignment['id']))
+def unread_protected_pages(c, course_id):
+    """Practice and assessment pages with neither text nor a machine reading. Material set aside is left out."""
+    names={r['name'] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    known=[]
+    if 'source_digest_units' in names:known.append("SELECT 1 FROM source_digest_units u WHERE u.page_id=p.id")
+    if 'context_readings' in names:known.append("SELECT 1 FROM context_readings r JOIN context_uploads x ON x.id=r.upload_id WHERE x.source_id=s.id AND r.page=p.pdf_page AND trim(r.proposed)!=''")
+    if 'source_problem_reads' in names:known.append("SELECT 1 FROM source_problem_reads q WHERE q.page_id=p.id AND q.source_hash=s.hash AND q.status IN ("+','.join(repr(x) for x in READ_STATUSES)+")")
+    return [dict(r) for r in c.execute("""SELECT p.id,s.id AS source_id,s.name,p.pdf_page FROM source_pages p JOIN course_sources s ON s.id=p.source_id
+        WHERE s.course_id=? AND s.role IN (?,?) AND COALESCE(json_extract(s.metadata,'$.deferred'),0)!=1 AND trim(p.text,char(9,10,12,13,32))=''"""
+        +''.join(' AND NOT EXISTS ('+sql+')' for sql in known)+' ORDER BY s.id,p.pdf_page',(course_id,*PROTECTED)).fetchall()]
+
+
+def not_compared(c, course_id):
+    """Names of sources with reserved problems that a new problem cannot be fully compared with, for the note on its evidence."""
+    found=[r['name'] for r in incomplete_materials(c,course_id) if r['role'] in ('book',*PROTECTED)]
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_problem_reads'").fetchone():
+        found+=[r['name'] for r in c.execute("""SELECT DISTINCT s.name FROM source_problem_reads q JOIN source_pages p ON p.id=q.page_id
+            JOIN course_sources s ON s.id=p.source_id WHERE s.course_id=? AND s.role!='key' AND q.status='uncertain'""",(course_id,)).fetchall()]
+    return list(dict.fromkeys(found))

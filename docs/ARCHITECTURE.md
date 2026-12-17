@@ -56,12 +56,13 @@ The Math 290 engines keep their own tables. `math_evidence.py` writes the matchi
 
 `registry.py` holds two reviewed course specs: Math 290 (35 skills from the existing goal map) and Python (six skills). `kgraph.py` stores nodes, edges, issues and builds per course. Rows are never deleted; a node missing from a newer build is marked `retired`.
 
-A course with no spec is built by `POST /api/courses/{id}/prepare` in four stages:
+A course with no spec is built by `POST /api/courses/{id}/prepare` in five stages:
 
 1. `source_maps`: summarise each part of each file.
 2. `knowledge_graph`: `kg_extract.KnowledgeBuilder` sends summaries to the model in batches of at most 16 parts; the model proposes nodes and must reuse existing ids.
 3. `validate` (application code): a cited page must exist or the row is `unsupported`; an unmatched prerequisite becomes a `missing_prerequisite` stub; image-only nodes are `uncertain`; cycles are rejected; same-label definitions from different sources are compared and anything but "consistent" opens a `contradiction` issue.
-4. `practice`: `learning.py` takes skills from the graph and has the model write, critique and repair practice items.
+4. `skills`: the map's skills and goals are saved and the course becomes `ready`, so answers can be recorded even if the next stage fails.
+5. `practice`: `learning.py` takes skills from the graph and has the model write, critique and repair practice items.
 
 Answer keys, learner work and set-aside material are never read by the builder. A build is skipped when its inputs are unchanged.
 
@@ -89,6 +90,8 @@ The plan orders practice only. Syntax drills, unaided rechecks and due reviews s
 - `POST /api/courses/{id}/chat-session/diagnostic`: a starting-point check of up to five skills. Records evidence, never sets a goal status.
 - `POST .../mode`: switch mode (LEARN, PROVE, QUIZ, EXAM, HOMEWORK) or set `hint_level`.
 - The chat context sent to the model carries the selector's recommendation, tentative hypotheses and compact evidence cards.
+- When no problem is open and the learner names no topic, the application chooses the next question (`Conversation._choose`): the selector's pick within the learner's goal, stored with its reason in `state['why']`. A success with help is followed by one unaided question, "Start review" forces the due skill, and a skill chosen twice without a counted success is passed over once.
+- Unread material never changes what an answer counts for. Only a practice or assessment page with no text and no machine reading blocks a generated problem; other gaps are saved as `not_compared` in the observation's `detail` (`materials_state.py`).
 - The goal loop's own exit gate still sets goal status. The core's `readiness-1` rule is advisory and shown beside it.
 
 ## Storage and failure rules

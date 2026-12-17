@@ -4,7 +4,6 @@ import base64
 import io
 import re
 import time
-from .materials_state import incomplete_materials
 import math
 
 from fastapi import HTTPException
@@ -239,19 +238,10 @@ class Study:
                 if path.get('goals') and re.search(r'24\s*[–-]\s*28',path['course']['scope']):
                     state['exam_performance_goals']=self.goal_loop.exam_plan(course_id,count)
                     state['exam_blueprint']=[g['topic_id'] for g in state['exam_performance_goals']]
-            if incomplete_materials(c,course_id):state['incomplete_material_generation']=True
             c.execute("INSERT INTO study_sessions VALUES (?,?,?,?,?,?,?,?,?)",(sid,course_id,topic["id"],mode,"preparing",0,dumps(state),time.time(),time.time()))
         return {"id":sid,"resumed":False}
 
     def prepare(self,sid,reason="initial",learner_question="",generation_try=0,validation_feedback=None):
-        if generation_try==0:
-            # Snapshot the source corpus at the start of each genuinely new
-            # generation. Later recovery cannot make an in-flight task fresh.
-            with self.store.transaction() as c:
-                live=self.session(sid,c=c);state=live['state']
-                if incomplete_materials(c,live['course_id']):state['incomplete_material_generation']=True
-                else:state.pop('incomplete_material_generation',None)
-                c.execute('UPDATE study_sessions SET state=? WHERE id=?',(dumps(state),sid))
         a=self.session(sid);state=a["state"];topic=topic_record(self.store,a["topic_id"])
         if state.get('loop'):return self.goal_loop.prepare(sid,reason,learner_question)
         course=self.store.one("SELECT * FROM courses WHERE id=?",(a["course_id"],))
@@ -427,15 +417,6 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
         independent=self.independent(a);p=self.pack(a);q=self.current(a)
         if q:
             with self.store.transaction() as c:
-                live=self.session(sid,c=c);current=live['state']
-                if incomplete_materials(c,a['course_id']) or current.get('incomplete_material_generation'):
-                    ids=current.setdefault('incomplete_material_question_ids',[])
-                    # A generated exam/quiz pack may contain several questions.
-                    affected=p['questions'] if current.get('incomplete_material_generation') else [q]
-                    for question in affected:
-                        if question['id'] not in ids:ids.append(question['id'])
-                    current.pop('incomplete_material_generation',None)
-                    c.execute('UPDATE study_sessions SET state=? WHERE id=?',(dumps(current),sid));s=current;a['state']=current
                 c.execute("UPDATE study_questions SET exposed=1 WHERE id=? AND exposed=0",(q['id'],))
         result={"id":sid,"course_id":a["course_id"],"mode":a["mode"],"status":a["status"],"revision":a["revision"],"paused":s["paused"],"created":a["created"],
             "question_index":s["question_index"],"total":s["count"] if independent else None,"minutes":s["minutes"],"deadline":s.get("deadline"),"generated":True,
@@ -769,9 +750,6 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 live=self.session(a["id"],c=c);st=live["state"]
                 outcome="uncertain" if verdict["uncertain"] else "correct" if correct else "needs_work"
                 independent=bool(r["first_submission"] and not r["assisted"] and st.get("unfamiliar") and not st["interrupted"] and self.independent(a))
-                incomplete=bool(incomplete_materials(c,a['course_id'])) or bool(st.get('incomplete_material_generation')) or q['id'] in st.get('incomplete_material_question_ids',[])
-                if incomplete:
-                    independent=False;verdict['materials_unavailable']=True
                 history_check=p.get('history_check') or {}
                 form_ids={'study:'+item['id'] for item in p['questions']}
                 known=set(history_check.get('exposed_ids',[]))|form_ids
@@ -785,7 +763,8 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 # history gate checks the actual mathematical task instead.
                 c.execute("INSERT OR IGNORE INTO comprehension_evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",(r["id"],r["topic_id"],r["kind"],outcome,int(verdict["complete"]),int(independent),int(st.get("unfamiliar",False) and not history_unverified),q["family"],r["actual_delay"],1,time.time()))
                 if not rechecking:
-                    math_evidence.record_comprehension(c,course_id=a['course_id'],topic_id=r['topic_id'],attempt=r,verdict=verdict,independent=independent,family=math_evidence.task_family(q),grader_model=getattr(self.ai,'model',None))
+                    math_evidence.record_comprehension(c,course_id=a['course_id'],topic_id=r['topic_id'],attempt=r,verdict=verdict,independent=independent,family=math_evidence.task_family(q),grader_model=getattr(self.ai,'model',None),
+                        not_compared=(p.get('reservation_check') or {}).get('not_compared') or [])     # a note on the evidence, never a veto
                 st["serious_attempts"]+=int(verdict["substantive"]);st["first_graded"]=True
                 if st.get('loop') and not rechecking:
                     self.goal_loop.observe(c,live,st,q,verdict,correct,independent,r)
@@ -816,8 +795,6 @@ HOMEWORK uses the supplied assigned statement as the larger target. Prepare only
                 if not rechecking and not st.get('loop'):
                     graded={**live,'topic_id':r['topic_id']};criteria={**st,'readiness_at_start':st.get('readiness_by_topic',{}).get(r['topic_id'],st['readiness_at_start'])}
                     self.update_color(c,graded,criteria,q,verdict,correct,independent,r)
-                if incomplete:
-                    st['feedback']=(st.get('feedback','')+' Some materials were not fully reviewed during this attempt, so it cannot establish independent mastery.').strip()
                 self.touch(c,r["topic_id"])
                 c.execute("UPDATE study_questions SET exposed=1 WHERE id=?",(q["id"],))
                 c.execute("UPDATE study_sessions SET state=?,status=?,revision=revision+1,updated=? WHERE id=?",(dumps(st),live["status"],time.time(),a["id"]))

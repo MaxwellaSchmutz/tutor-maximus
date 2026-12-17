@@ -191,6 +191,32 @@ class Learning:
                  "prerequisites": [p[len(prefix):] for p in kgraph.prerequisites(g, n["id"]) if p in chosen],
                  "sources": n["sources"], "position": n["position"]} for n in nodes]
 
+    def course_map_skills(self, course_id):
+        """graph_skills(), or [] for a course that already has skills of its own.
+
+        Such a course was prepared before it had a course map, perhaps with recorded progress. Adding the map's skills
+        beside its own would start a second skill set and create goals only for the new one, which moves the earlier
+        topics out of reach in the workspace. Nothing can yet say which earlier skill is which map node.
+        """
+        graph = self.graph_skills(course_id)
+        mapped = {f"{course_id}.{s['slug']}" for s in graph}
+        own = any(r["id"] not in mapped for r in self.store.rows("SELECT id FROM skills WHERE course_id=?", (course_id,)))
+        return [] if own else graph
+
+    def insert_skills(self, course_id, skills):
+        for n, skill in enumerate(skills):
+            self.store.execute("INSERT OR IGNORE INTO skills VALUES (?,?,?,?,?,?)",
+                (f"{course_id}.{skill['slug']}", course_id, str(skill["label"])[:200], str(skill.get("description", ""))[:1000], dumps([f"{course_id}.{p}" for p in skill.get("prerequisites", [])]), n))
+
+    def save_course_map_skills(self, course_id):
+        """Save the course map's skills and goals, so that answers can be recorded and chat can be used whether or not practice is ever written."""
+        skills = self.course_map_skills(course_id)
+        if skills:
+            self.insert_skills(course_id, skills)
+            self.save_graph_goals(course_id, skills)
+            self.store.execute("UPDATE courses SET status='ready' WHERE id=?", (course_id,))
+        return len(skills)
+
     def save_graph_goals(self, course_id, skills):
         """One performance goal and one unassessed model row per graph skill; existing rows are kept."""
         from .goals290 import EXIT_CONDITION, default_budget
@@ -235,14 +261,7 @@ class Learning:
             preparation_context={"course":course,"materials":sources,"existing_skills":existing,"avoid_prompts":avoid_prompts}
             # When the course has an extracted knowledge graph, its skills are the skill map;
             # the model only writes practice for them.
-            graph = self.graph_skills(course_id)
-            mapped = {f"{course_id}.{s['slug']}" for s in graph}
-            if graph and any(e["id"] not in mapped for e in existing):
-                # This course was prepared before it had a course map: it already has skills, perhaps with recorded progress,
-                # that the map does not own. Adding the map's skills beside them would start a second skill set and create
-                # goals only for the new one, which moves the earlier topics out of reach in the workspace. Nothing can yet
-                # say which earlier skill is which map node, so this course keeps its own skill map.
-                graph = []
+            graph = self.course_map_skills(course_id)
             if graph:
                 preparation_context["required_skills"] = [{k: s[k] for k in ("slug", "label", "description", "prerequisites")} for s in graph[:8]]
             stage='homework_safety'
@@ -318,9 +337,7 @@ class Learning:
                     if item["kind"] == "recognition" and (not isinstance(item.get("choices"), list) or len(item["choices"]) != 4 or item.get("answer") not in item["choices"]):
                         raise AIUnavailable("A repaired choice was invalid.")
             stage = "saving_validated_pack"
-            for n, skill in enumerate(skills):
-                self.store.execute("INSERT OR IGNORE INTO skills VALUES (?,?,?,?,?,?)",
-                    (f"{course_id}.{skill['slug']}", course_id, str(skill["label"])[:200], str(skill.get("description", ""))[:1000], dumps([f"{course_id}.{p}" for p in skill.get("prerequisites", [])]), n))
+            self.insert_skills(course_id, skills)
             for n, item in enumerate(items):
                 tag = uid("generated_")
                 add_item(self.store, course_id, item["skill_slug"], tag, item["kind"], item["prompt"], item.get("answer"), item.get("choices", []),

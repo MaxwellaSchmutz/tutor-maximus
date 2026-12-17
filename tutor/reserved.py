@@ -17,6 +17,7 @@ import fitz
 
 from .ai import AIUnavailable
 from .db import dumps
+from .materials_state import PROTECTED,READ_STATUSES,not_compared,unread_protected_pages
 
 
 POLICY=2
@@ -92,10 +93,7 @@ class ReservedProblems:
             if meta.get('context_upload'):
                 # Uploaded context is processed incrementally at ingestion. Do
                 # not reread entire multi-GB sources or treat image/text files
-                # as PDFs. Unknown protected assessment/book pages fail closed.
-                upload=self.store.one('SELECT unreadable_units FROM context_uploads WHERE source_id=?',(src['id'],))
-                if upload and upload['unreadable_units'] and src['role'] in ('book','practice','assessment'):
-                    raise AIUnavailable('Some protected source pages have not been read. Confirm their transcription before generating practice.')
+                # as PDFs. Its unread practice pages are checked below.
                 continue
             if visual is None:
                 visual=[]
@@ -108,7 +106,7 @@ class ReservedProblems:
             for page in self.store.rows("SELECT id,pdf_page,text FROM source_pages WHERE source_id=?",(src['id'],)):
                 if page['text'].strip() and (src['role']=='book' or len(page['text'].strip())>=80) and page['pdf_page'] not in visual:continue
                 existing=self.store.one('SELECT status,source_hash FROM source_problem_reads WHERE page_id=?',(page['id'],))
-                if existing and existing['source_hash']==src['hash'] and existing['status'] in ('readable','blank','work_only','no_question'):continue
+                if existing and existing['source_hash']==src['hash'] and (existing['status'] in READ_STATUSES or existing['status']=='uncertain' and not self.must_read(src,page)):continue
                 pending.append((src,page))
         for offset in range(0,len(pending),3):
             batch=pending[offset:offset+3];images=[];descriptions=[]
@@ -123,13 +121,32 @@ class ReservedProblems:
             for reading in readings:
                 src,page=next((s,p) for s,p in batch if p['id']==reading['page_id'])
                 status=reading.get('status');problems=reading.get('problems')
-                if status not in ('readable','blank','work_only','no_question','uncertain') or not isinstance(problems,list) or any(not isinstance(q,str) or not q.strip() for q in problems):raise AIUnavailable('The reserved source index could not be validated.')
+                if status not in (*READ_STATUSES,'uncertain') or not isinstance(problems,list) or any(not isinstance(q,str) or not q.strip() for q in problems):raise AIUnavailable('The reserved source index could not be validated.')
                 if (status=='readable' and not problems) or (status in ('blank','work_only','no_question') and problems):raise AIUnavailable('The source reading did not consistently identify its question statements.')
                 if status=='readable' and any('[?]' in q for q in problems):status='uncertain'
                 self.store.execute('INSERT OR REPLACE INTO source_problem_reads VALUES (?,?,?,?,?)',(page['id'],src['hash'],status,dumps(problems),time.time()))
-                if status=='uncertain':raise AIUnavailable('A scanned course question could not be read reliably. Its original is preserved; retry its source reading before generating practice.')
+                if status=='uncertain' and self.must_read(src,page):raise AIUnavailable('A scanned course question could not be read reliably. Its original is preserved; retry its source reading before generating practice.')
         if pending:self.cache.pop(course_id,None)
+        with self.store.connect() as c:unread=unread_protected_pages(c,course_id)
+        if unread:raise AIUnavailable('Some protected source pages have not been read. Confirm their transcription before generating practice.')
         return len(pending)
+
+    @staticmethod
+    def must_read(src,page):
+        """A practice or assessment page without text has nothing to compare a new problem with until it is read."""
+        return src['role'] in PROTECTED and not page['text'].strip()
+
+    def machine_readings(self,course_id):
+        """Unconfirmed machine readings of practice and assessment pages, as further problems to compare with."""
+        rows=[];where="s.course_id=? AND s.role IN (?,?) AND COALESCE(json_extract(s.metadata,'$.deferred'),0)!=1"
+        with self.store.connect() as c:
+            tables={r['name'] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'source_digest_units' in tables:
+                rows+=[(r,json.loads(r['body']).get('summary','')) for r in c.execute("SELECT s.id,s.role,p.pdf_page,u.body FROM source_digest_units u JOIN source_pages p ON p.id=u.page_id JOIN course_sources s ON s.id=p.source_id WHERE "+where+" AND u.part_id LIKE '%@visual'",(course_id,*PROTECTED))]
+            if 'context_readings' in tables:
+                rows+=[(r,r['proposed']) for r in c.execute("SELECT s.id,s.role,r.page AS pdf_page,r.proposed FROM context_readings r JOIN context_uploads u ON u.id=r.upload_id JOIN course_sources s ON s.id=u.source_id WHERE "+where+" AND r.confirmed=''",(course_id,*PROTECTED))]
+        return [{'id':'%s:%s:reading%d'%(r['id'],r['pdf_page'],n),'source_id':r['id'],'reference':'machine reading','page':r['pdf_page'],'role':r['role'],'text':text[:12000],
+                 'signature':signature(text),'literal':clean_math(text).lower(),'terms':terms(text),'numbers':re.findall(r'\d+',clean_math(text))} for n,(r,text) in enumerate(rows) if text.strip()]
 
     def catalog(self,course_id,queries=()):
         all_sources=self.store.rows("SELECT * FROM course_sources WHERE course_id=? AND role!='key' AND COALESCE(json_extract(metadata,'$.deferred'),0)!=1 ORDER BY id",(course_id,))
@@ -161,7 +178,7 @@ class ReservedProblems:
                 offsets.append((len(text),page));text+=page['text']+'\n'
                 read=read_map.get(page['id'])
                 needs_read=not page['text'].strip() or (src['role']!='book' and len(page['text'].strip())<80) or page['pdf_page'] in meta.get('reservation_visual_pages',[])
-                if needs_read and (not read or read['source_hash']!=src['hash'] or read['status'] not in ('readable','blank','work_only','no_question')):
+                if needs_read and (not read or read['source_hash']!=src['hash'] or read['status'] not in READ_STATUSES and (read['status']!='uncertain' or self.must_read(src,page))):
                         raise AIUnavailable('Reserved source questions are being indexed. Retry after the source reading completes.')
                 if read and read['source_hash']==src['hash'] and read['status']=='readable':
                     for n,q in enumerate(json.loads(read['problems'])):add(src,'scan'+str(n+1),q,page['pdf_page'])
@@ -222,6 +239,8 @@ class ReservedProblems:
         questions=pack['questions']
         teaching=[i.get(k,'') for i in pack.get('ideas',[]) for k in ('title','intuition','formal','why')]
         catalog=self.catalog(course_id,[q['prompt'] for q in questions]+teaching)
+        catalog={**catalog,'problems':catalog['problems']+self.machine_readings(course_id)}
+        with self.store.connect() as c:missing=not_compared(c,course_id)
         # Exact copied or embedded protected tasks must be found regardless of
         # FTS ranking. SQLite scans the index on disk without loading it all.
         if self.store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='context_protected'"):
@@ -233,7 +252,7 @@ class ReservedProblems:
                       AND (p.signature=? OR instr(?,p.signature)>0 OR instr(?,p.literal)>0) LIMIT 1''',
                       (course_id,sig,sig,literal)).fetchone()
                 if match:raise AIUnavailable('This task repeats reserved coursework. A different problem is needed; the original stays saved.')
-        if not catalog['problems']:return {'policy':POLICY,'catalog':catalog['version'],'distinct':True,'checked_questions':[]}
+        if not catalog['problems']:return {'policy':POLICY,'catalog':catalog['version'],'distinct':True,'checked_questions':[],'not_compared':missing}
         candidates={}
         for index,q in enumerate(questions):
             text=q['prompt'];sig=signature(text);numbers=re.findall(r'\d+',clean_math(text))
@@ -263,4 +282,4 @@ class ReservedProblems:
         if not complete or second.get('distinct') is not True or second.get('uncertain') is not False or second.get('matches')!=[]:
             error=AIUnavailable('The independent equivalence check could not confirm fresh practice. Your place is saved.')
             error.reservation_feedback=second;raise error
-        return {'policy':POLICY,'catalog':catalog['version'],'distinct':True,'checked_questions':checked,'equivalence_checked':True,'compared_sources':list(candidates)}
+        return {'policy':POLICY,'catalog':catalog['version'],'distinct':True,'checked_questions':checked,'equivalence_checked':True,'compared_sources':list(candidates),'not_compared':missing}

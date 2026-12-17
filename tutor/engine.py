@@ -11,7 +11,7 @@ from . import math_evidence
 from .ai import AIUnavailable
 from .config import ROOT
 from .db import digest, dumps, uid
-from .materials_state import incomplete_materials
+from .materials_state import not_compared
 
 SIZES = {"recognition": 5, "problem_frq": 2, "definition_frq": 3}
 POLICY_PATH = ROOT / "policy.json"
@@ -150,9 +150,8 @@ class Engine:
             settings = {"hint_limit": 2, "release": "retire_after_close", "retention": retention,
                         "retention_delay": 86400, "target": target, "minutes": minutes,
                         "scope": course["scope"], "deadline": course["deadline"]}
-            # Record the state when these questions become visible. Restoring a
-            # deferred source later cannot retroactively prove this round fresh.
-            settings['materials_unavailable_at_start'] = bool(incomplete_materials(c, course_id))
+            # Kept as a note on this round's evidence; it does not change what counts.
+            settings['not_compared'] = not_compared(c, course_id)
             settings["goal"] = course["goal"]
             settings["retention_skills"] = sorted(due_skills)
             c.execute("INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

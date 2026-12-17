@@ -41,6 +41,8 @@ FINDINGS = """CREATE TABLE IF NOT EXISTS chat_episode_findings(
 
 UNAIDED = """CREATE TABLE IF NOT EXISTS chat_episode_unaided(
   episode_id TEXT PRIMARY KEY, unaided INTEGER NOT NULL, created REAL)"""
+COPY_RISK = """CREATE TABLE IF NOT EXISTS chat_episode_copy_risk(
+  episode_id TEXT PRIMARY KEY, sources TEXT NOT NULL, created REAL)"""
 
 
 def ensure_schema(db):
@@ -48,6 +50,7 @@ def ensure_schema(db):
     ledger.ensure_schema(db)
     db.execute(FINDINGS)
     db.execute(UNAIDED)
+    db.execute(COPY_RISK)
 
 
 # --- what a grader may say -------------------------------------------------
@@ -158,6 +161,11 @@ def _write(c, *, source, source_id, course_id, skill_id, family, outcome, condit
     return added
 
 
+def copy_note(names):
+    """The ledger's note that the task was not compared with these sources. It never changes what the answer counts for."""
+    return {"not_compared": [str(n) for n in names]} if names else None
+
+
 def _verdict_outcome(verdict):
     if verdict.get("uncertain"):
         return "unknown"
@@ -184,7 +192,7 @@ def _goal_condition(independent, homework, helps):
     return "independent_unfamiliar" if independent else "homework" if homework else "assisted" if helps else "guided"
 
 
-def record_goal_observation(c, *, course_id, goal_id, attempt, question, verdict, independent, helps, homework, grader_model):
+def record_goal_observation(c, *, course_id, goal_id, attempt, question, verdict, independent, helps, homework, grader_model, not_compared=()):
     """Mirror the goal_observations row just written for this attempt. A repeated call adds nothing."""
     ensure_schema(c)
     saved = _row(c, "SELECT phase,created FROM goal_observations WHERE attempt_id=?", (attempt["id"],))
@@ -193,11 +201,11 @@ def record_goal_observation(c, *, course_id, goal_id, attempt, question, verdict
     return _write(c, source="goal_observation", source_id=attempt["id"], course_id=course_id, skill_id=goal_id,
                   family=task_family(question), outcome=outcome, condition=_goal_condition(independent, homework, helps),
                   phase=phase, level="standard", grader=_grader(verdict), grader_model=grader_model,
-                  created=saved[1] if saved else attempt.get("created"), quote=verdict.get("broken_quote") if outcome == "gap" else "",
+                  detail=copy_note(not_compared), created=saved[1] if saved else attempt.get("created"), quote=verdict.get("broken_quote") if outcome == "gap" else "",
                   reason=verdict.get("error_tag") if outcome == "gap" else "", dimensions=verdict.get("dimensions"))
 
 
-def record_comprehension(c, *, course_id, topic_id, attempt, verdict, independent, family, grader_model=None):
+def record_comprehension(c, *, course_id, topic_id, attempt, verdict, independent, family, grader_model=None, not_compared=()):
     """Mirror the comprehension_evidence row just written for this attempt."""
     ensure_schema(c)
     saved = _row(c, "SELECT created FROM comprehension_evidence WHERE attempt_id=?", (attempt["id"],))
@@ -205,7 +213,7 @@ def record_comprehension(c, *, course_id, topic_id, attempt, verdict, independen
     return _write(c, source="comprehension", source_id=attempt["id"], course_id=course_id, skill_id=topic_id, family=family,
                   outcome=outcome, condition="independent_unfamiliar" if independent else "assisted", phase=attempt.get("mode"),
                   level="standard", grader=_grader(verdict), grader_model=grader_model,
-                  created=saved[0] if saved else attempt.get("created"), quote=verdict.get("broken_quote") if outcome == "gap" else "",
+                  detail=copy_note(not_compared), created=saved[0] if saved else attempt.get("created"), quote=verdict.get("broken_quote") if outcome == "gap" else "",
                   reason=verdict.get("error_tag") if outcome == "gap" else "", dimensions=verdict.get("dimensions"))
 
 
@@ -225,6 +233,13 @@ def note_unaided(c, episode_id, unaided, now=None):
     """
     c.execute(UNAIDED)
     c.execute("INSERT OR IGNORE INTO chat_episode_unaided VALUES (?,?,?)", (episode_id, int(bool(unaided)), time.time() if now is None else now))
+
+
+def note_copy_risk(c, episode_id, names, now=None):
+    """Save beside a new chat problem which sources it could not be compared with."""
+    if names:
+        c.execute(COPY_RISK)
+        c.execute("INSERT OR IGNORE INTO chat_episode_copy_risk VALUES (?,?,?)", (episode_id, dumps(list(names)), time.time() if now is None else now))
 
 
 def _unaided(c, episode, mode):
@@ -260,6 +275,7 @@ def record_chat_episode(c, *, course_id, episode, specific, dimensions, challeng
     if dimensions is None:
         saved = _row(c, "SELECT dimensions FROM chat_episode_findings WHERE episode_id=? AND attempt_index=0", (episode["id"],))
         dimensions = _json(saved[0], {}) if saved else None
+    risk = _row(c, "SELECT sources FROM chat_episode_copy_risk WHERE episode_id=?", (episode["id"],))
     independent = bool(episode.get("independent"))
     counted_gap = _unaided(c, episode, mode) and outcome == "gap" and mode != "HOMEWORK"
     condition = ("independent_unfamiliar" if independent or counted_gap else "homework" if mode == "HOMEWORK"
@@ -268,7 +284,7 @@ def record_chat_episode(c, *, course_id, episode, specific, dimensions, challeng
                   facet=specific.get("requirement_index", ""), family="chat:" + episode["id"], outcome=outcome, condition=condition,
                   phase=mode, level="harder" if challenge_verified and independent else "standard",
                   grader="ai_double" if independent and outcome == "success" else "ai_single", grader_model=grader_model,
-                  created=episode.get("answered"), dimensions=dimensions)
+                  detail=copy_note(_json(risk[0], [])) if risk else None, created=episode.get("answered"), dimensions=dimensions)
 
 
 def _legacy_outcome(stored, verdict):
@@ -277,7 +293,7 @@ def _legacy_outcome(stored, verdict):
     return "unknown" if (verdict or {}).get("outcome") == "pending" else "gap"
 
 
-def record_legacy(c, *, course_id, skill_id, attempt_id, family, verdict, eligible, created):
+def record_legacy(c, *, course_id, skill_id, attempt_id, family, verdict, eligible, created, not_compared=()):
     """Mirror one classic-engine evidence row. A deterministic checker's verdict carries no 'criteria'."""
     ensure_schema(c)
     correct = (verdict or {}).get("outcome") in ("correct", "provisional_correct")
@@ -285,7 +301,7 @@ def record_legacy(c, *, course_id, skill_id, attempt_id, family, verdict, eligib
                   outcome=_legacy_outcome("correct" if correct else "needs_work", verdict),
                   condition="independent_unfamiliar" if eligible else "assisted", phase="classic", level="standard",
                   grader="ai_single" if "criteria" in (verdict or {}) else "deterministic", grader_model=None, created=created,
-                  dimensions=(verdict or {}).get("dimensions"))
+                  detail=copy_note(not_compared), dimensions=(verdict or {}).get("dimensions"))
 
 
 def record_finding(c, *, episode_id, attempt_index, outcome, error_tag, broken_quote, suspected_cause, dimensions, learner_text,

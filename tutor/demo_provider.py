@@ -187,12 +187,22 @@ def diagnostic_reply(context, check):
             "suspected_cause": "" if good else "A step may be unsupported.", "dimensions": dims}
 
 
+def chosen_problem(context, chosen):
+    """A statement-only question for the skill the application chose."""
+    return (f"Practice {tag(context)}: give one example that shows {(chosen.get('skill') or {}).get('label') or 'this skill'}, "
+            "and say what makes it an example.")
+
+
 def conversation_plan(context):
     goal = quote(context.get("daily_goal"), 120)
     check = context.get("diagnostic") or {}
     if check.get("next_skill"):     # a starting-point check: the application owns the steps, this words the first question
         problem = diagnostic_problem(check["next_skill"], context)
         return {"steps": [{"title": "Starting-point check", "note": "Unassessed"}], "opening": problem, "current_problem": "",
+                "next_obstacle": "", "generated_problem": problem, "citation_ids": []}
+    if (context.get("next_question") or {}).get("pose_now"):
+        problem = chosen_problem(context, context["next_question"])
+        return {"steps": [{"title": "Answer the chosen question", "note": "Unassessed"}], "opening": problem, "current_problem": "",
                 "next_obstacle": "", "generated_problem": problem, "citation_ids": []}
     return {"steps": [{"title": "Work on: " + goal if goal else "Recognize the definition", "note": "Unassessed"},
                       {"title": "Check it without help", "note": "Unassessed"}],
@@ -204,10 +214,18 @@ def conversation_reply(context):
     """A neutral turn: it assesses nothing, keeps the saved problem and asks one question.
 
     While a starting-point check is waiting for an answer, the message is graded as that answer instead.
+    When the application chose the next question, that question is posed.
     """
     check = context.get("diagnostic") or {}
     if check.get("awaiting_answer"):
         return diagnostic_reply(context, check)
+    chosen = context.get("next_question") or {}
+    if chosen.get("pose_now"):
+        problem = chosen_problem(context, chosen)
+        return {"reply": problem, "intent": "problem", "step_action": "stay", "current_problem": "", "last_justified": "", "next_obstacle": "",
+                "problem_status": "open", "assistance": "none", "correctness": "not_assessed", "skill": chosen["skill"]["label"], "citation_ids": [],
+                "generated_problem": problem, "practice_type": "independent" if chosen["without_help"] else "guided",
+                "skill_goal_id": chosen["skill"]["goal_id"], "skill_requirement_index": 0, "detour_action": "none", "detour_topic": "", "plan_updates": []}
     return {"reply": "Noted. What is your next step?", "intent": "question", "step_action": "stay", "current_problem": "",
             "last_justified": "", "next_obstacle": "Continue the saved task.", "problem_status": "open",
             "assistance": "none", "correctness": "not_assessed", "skill": "", "citation_ids": [],

@@ -253,11 +253,11 @@ def test_prepare_job_on_a_two_file_course_yields_a_graph_skills_and_goals(boot):
     job = prepare(client, course)
     assert job["status"] == "done" and job["result"]["skills_from"] == "knowledge_graph" and job["result"]["items"] == 10
     stages = {s["name"]: s for s in job["result"]["stages"]}
-    assert list(stages) == ["source_maps", "knowledge_graph", "validate", "practice"]
+    assert list(stages) == ["source_maps", "knowledge_graph", "validate", "skills", "practice"]
     assert stages["source_maps"] == {"name": "source_maps", "status": "done", "ready": 3, "partial": 0, "failed": 0, "total": 3}
     assert stages["knowledge_graph"]["status"] == "complete" and stages["knowledge_graph"]["added"] > 0
     assert stages["validate"]["skills"] == 2 and stages["validate"]["nodes"] == stages["knowledge_graph"]["added"]
-    assert stages["practice"]["status"] == "done"
+    assert stages["skills"] == {"name": "skills", "status": "done", "saved": 2} and stages["practice"]["status"] == "done"
     assert store.one("SELECT status FROM courses WHERE id=?", (course,))["status"] == "ready"
     # The graph, with its page references, is what the learner sees; nothing of the answer key is in it.
     shown = client.get(f"/api/courses/{course}/knowledge-graph").json()
@@ -328,7 +328,7 @@ def test_prepare_job_keeps_waiting_while_source_maps_make_progress(boot, monkeyp
     monkeypatch.setattr(digests, "enqueue_course", lambda course_id, retry=False, enqueue=digests.enqueue_course: dict(enqueue(course_id, retry=retry), waiting=True, done_parts=0))
     job = prepare(client, course)
     assert polls[-1] - polls[0] > 1.0                        # the old fixed budget would have failed the job at source_maps
-    assert job["status"] == "done" and [s["name"] for s in job["result"]["stages"]] == ["source_maps", "knowledge_graph", "validate", "practice"]
+    assert job["status"] == "done" and [s["name"] for s in job["result"]["stages"]] == ["source_maps", "knowledge_graph", "validate", "skills", "practice"]
 
 
 def test_re_preparing_a_course_that_has_its_own_earlier_skills_adds_no_second_skill_set(boot):
@@ -490,19 +490,19 @@ def test_leaving_a_starting_point_check_for_guided_work_closes_it(boot):
     assert view["diagnostic"] is None and view["progress"]["sealed"] is False
     a = store.one("SELECT source,assistance,novelty_verified FROM chat_episodes WHERE id=?", (state["episode_id"],))
     assert (a["source"], json.loads(a["assistance"])) == ("generated", ["guided teaching"])
-    # The tutor's next guided problem, with a hint, is ordinary guided work: not a check question, not sealed, not unaided.
+    # The guided success is followed by one unaided question on the same skill, whatever the tutor called it: not a check question.
     second = "Now find the composite f then g on {1, 2}."
-    ai.script["conversation_reply"] = issues(second, assistance="hint", lead="Right. Hint: apply g last.\n\n", intent="answer",
+    ai.script["conversation_reply"] = issues(second, lead="Right. Hint: apply g last.\n\n", intent="answer",
                                              correctness="correct", problem_status="complete")
     view = say(client, sid, "g(f(1)) = 2 and g(f(2)) = 1.", "answer-a")
     state = app.state.conversation.row(sid)["state"]
     b = store.one("SELECT source,assistance,novelty_verified,problem FROM chat_episodes WHERE id=?", (state["episode_id"],))
-    assert (b["problem"], b["source"], json.loads(b["assistance"])) == (second, "generated", ["guided teaching"])
-    assert state["uncued"] is False and view["progress"]["sealed"] is False and view["diagnostic"] is None
-    assert "Hint: apply g last." in view["messages"][-1]["content"]
+    assert (b["problem"], b["source"], json.loads(b["assistance"])) == (second, "generated", [])
+    assert state["uncued"] is True and view["progress"]["sealed"] is True and view["diagnostic"] is None and b["novelty_verified"] == 1
+    assert "Hint: apply g last." not in view["messages"][-1]["content"]           # an unaided question is shown without the lead-in
     sent = [c for p, c in ai.calls if p == "conversation_reply"][-1]
     assert "diagnostic" not in sent                                            # the tutor is no longer told that it must not teach
-    assert (state.get("why") or {}).get("episode_id") != state["episode_id"]
+    assert (state["why"]["episode_id"], state["why"]["decision"]["rule"], state["why"]["decision"]["skill_id"]) == (state["episode_id"], "independent_check", GOAL)
     assert store.one("SELECT COUNT(*) AS n FROM chat_episodes WHERE session_id=? AND source='diagnostic'", (sid,))["n"] == 1
 
 

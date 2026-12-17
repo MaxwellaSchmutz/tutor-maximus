@@ -219,3 +219,7 @@ body.source-uncued-preview .chat-app{visibility:hidden}
 .map-node>summary::before{content:"\203A";flex:none;width:10px;color:#6b7a6d;transition:transform .12s}
 .map-node[open]>summary::before{transform:rotate(90deg)}
 .map-list>li.map-node{padding-left:18px}
+.goal-plan{margin:0 0 14px;font-size:13px}
+.goal-plan ol{margin:0 0 6px;padding-left:20px}
+.goal-plan li[aria-current]{font-weight:600}
+.goal-plan p{margin:0}

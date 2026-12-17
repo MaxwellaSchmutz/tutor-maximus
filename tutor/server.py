@@ -98,7 +98,7 @@ def create_app(root=None, ai_override=None):
     limits = defaultdict(deque)
 
     def prepare_course(course_id, job_id, replenish=False):
-        """One prepare job: source maps, then the course map, then its check, then practice.
+        """One prepare job: source maps, then the course map, its check, its skills and goals, then practice.
 
         Each stage is named in jobs.result while it runs and listed under 'stages' at the end.
         A seeded course keeps its reviewed map, so only practice is prepared for it. A stage
@@ -138,6 +138,11 @@ def create_app(root=None, ai_override=None):
                     found[finding['kind']] = found.get(finding['kind'], 0) + 1
                 stages.append({'name': name, 'status': 'done', 'nodes': len(g['nodes']), 'skills': len(learning.graph_skills(course_id)),
                                'open_issues': len(g['issues']), 'findings': found})
+                name = 'skills'
+                saved = learning.save_course_map_skills(course_id)
+                if saved:
+                    init_curriculum(store)      # skills taken from the course map get their concepts and cited pages
+                stages.append({'name': name, 'status': 'done' if saved else 'skipped', 'saved': saved})
         except (AIUnavailable, KeyError, TypeError, ValueError) as exc:
             stages.append({'name': name, 'status': 'failed'})
             available = store.one('SELECT id FROM skills WHERE course_id=? LIMIT 1', (course_id,))
@@ -149,7 +154,7 @@ def create_app(root=None, ai_override=None):
         job = store.one('SELECT status,result FROM jobs WHERE id=?', (job_id,))
         stages.append({'name': 'practice', 'status': job['status']})
         if job['status'] == 'done':
-            init_curriculum(store)      # skills taken from the course map get their concepts and cited pages
+            init_curriculum(store)      # skills the practice writer named, when there is no course map to take them from
         store.finish_job(job_id, job['status'], {**json.loads(job['result']), 'stages': stages})
 
     @app.middleware("http")
