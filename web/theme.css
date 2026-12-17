@@ -1,4 +1,4 @@
-/* Role colours for every page. Dark by default; light follows the browser or system setting. */
+/* Role colours for every page. Always dark. */
 :root{
   color-scheme:dark;
   /* surfaces */
@@ -16,26 +16,11 @@
   --info:#93b4d0;--info-bg:#1c2831;
   /* progress dots */
   --dot-red:#d9705c;--dot-orange:#d08a3e;--dot-yellow:#e5cf72;--dot-green:#6cae7c;
-  /* paper for handwriting, photos, page images and QR codes: white in both themes */
+  /* paper for handwriting, photos, page images and QR codes: always white */
   --paper:#ffffff;--paper-ink:#263b32;--paper-dot:#cdd9c3;
   /* shape; shadows are for menus and dialogs only */
   --r-s:6px;--r-m:10px;--r-l:16px;
   --shadow:0 12px 32px #00000066;--scrim:#000000a6;
-}
-@media(prefers-color-scheme:light){
-  :root{
-    color-scheme:light;
-    --bg:#f7f7f4;--surface:#fdfdfb;--raised:#ffffff;--hover:#e9ede7;--well:#ffffff;--bubble:#eef1ec;
-    --line:#dfe3dc;--edge:#78857d;
-    --text:#202a25;--soft:#435049;--muted:#55635b;
-    --accent:#2c5f4b;--accent-hover:#1f4a39;--accent-ink:#ffffff;--focus:#1d6a8a;
-    --ok:#2f6b3c;--ok-bg:#e6f1e7;
-    --warn:#7a5510;--warn-bg:#f7efdc;
-    --bad:#98402c;--bad-bg:#fae9e4;
-    --info:#2d5f86;--info-bg:#e5eef5;
-    --dot-red:#b24b39;--dot-orange:#b8691a;--dot-yellow:#97800f;--dot-green:#3c7a52;
-    --shadow:0 12px 32px #20302822;--scrim:#152b2280;
-  }
 }
 html,body{background:var(--bg);color:var(--text)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}

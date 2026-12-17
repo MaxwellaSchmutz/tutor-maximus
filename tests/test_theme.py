@@ -20,9 +20,7 @@ def tokens(css):
     return dict(re.findall(r"--([\w-]+):(#[0-9a-f]{6})\b", css))
 
 
-DARK_CSS, LIGHT_CSS = THEME.split("@media(prefers-color-scheme:light)")
-DARK = tokens(DARK_CSS)
-THEMES = {"dark": DARK, "light": {**DARK, **tokens(LIGHT_CSS)}}
+DARK = tokens(THEME)
 
 
 def contrast(one, two):
@@ -38,20 +36,18 @@ def failures(theme, pairs, least):
     return [(ink, on, round(contrast(theme[ink], theme[on]), 2)) for ink, on in pairs if contrast(theme[ink], theme[on]) < least]
 
 
-@pytest.mark.parametrize("name", THEMES)
-def test_text_is_readable_on_every_surface(name):
+def test_text_is_readable_on_every_surface():
     pairs = [(ink, on) for ink in TEXT for on in SURFACES]
     pairs += [(ink, state + "-bg") for state in ("ok", "warn", "bad", "info") for ink in (state, "text", "soft", "muted")]
     pairs += [("accent-ink", "accent"), ("accent-ink", "accent-hover"), ("paper-ink", "paper")]
-    assert failures(THEMES[name], pairs, 4.5) == []
+    assert failures(DARK, pairs, 4.5) == []
 
 
-@pytest.mark.parametrize("name", THEMES)
-def test_control_edges_focus_and_dots_are_visible(name):
+def test_control_edges_focus_and_dots_are_visible():
     # --edge is too faint on --hover; test_a_hovered_outline_turns_to_the_accent covers that case.
     pairs = [("edge", on) for on in SURFACES if on not in ("hover", "bubble")]
     pairs += [(ink, on) for ink in ["focus", "accent"] + DOTS for on in SURFACES]
-    assert failures(THEMES[name], pairs, 3.0) == []
+    assert failures(DARK, pairs, 3.0) == []
 
 
 @pytest.mark.parametrize("sheet", SHEETS)
@@ -87,12 +83,10 @@ def test_prose_is_capped_at_a_readable_width():
 def test_the_page_loads_the_theme_first_and_the_shell_caches_it():
     page = (WEB / "index.html").read_text(encoding="utf-8")
     assert re.findall(r'rel="stylesheet" href="([^"]+)"', page)[0] == "/assets/theme.css"
-    assert re.findall(r'name="theme-color" content="(#\w+)"', page) == [THEMES["light"]["bg"], DARK["bg"]]
+    assert re.findall(r'name="theme-color" content="(#\w+)"', page) == [DARK["bg"]]
     assert "'/assets/theme.css'" in (WEB / "sw.js").read_text(encoding="utf-8")
 
 
 def test_the_phone_page_uses_the_same_colours():
-    dark, light = PHONE_PAGE.decode().split("@media(prefers-color-scheme:light)")
-    for part, theme in ((dark, DARK), (light, THEMES["light"])):
-        own = tokens(part)
-        assert own and own == {name: theme[name] for name in own}
+    own = tokens(PHONE_PAGE.decode())
+    assert own and own == {name: DARK[name] for name in own}
