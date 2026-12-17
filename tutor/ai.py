@@ -14,6 +14,10 @@ class AIUnavailable(Exception):
     pass
 
 
+class AIUnusable(AIUnavailable):
+    """The service answered, but refused or could not finish this one text. Asking again may never help."""
+
+
 class DeepSeek:
     thinking = False
     timeout = 100
@@ -59,6 +63,8 @@ class DeepSeek:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 raw = json.load(response)
             choice = raw["choices"][0]
+            if choice.get("finish_reason") in ("length", "content_filter"):
+                raise AIUnusable("The tutor response was incomplete. Retry without changing your work.")
             if choice.get("finish_reason") != "stop":
                 raise AIUnavailable("The tutor response was incomplete. Retry without changing your work.")
             result = json.loads(choice["message"]["content"])

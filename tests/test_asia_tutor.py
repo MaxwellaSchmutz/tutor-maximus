@@ -56,14 +56,19 @@ def clock(monkeypatch):
 
 @pytest.fixture
 def ai(tmp_path, monkeypatch):
-    """A fresh database file and a fake provider, without the planning agent (tests/test_asia_plan.py covers it)."""
+    """A fresh database file and a fake provider. The diagnostic is graded but not planned from (tests/test_asia_plan.py covers that)."""
     path = tmp_path / "asia" / "asia_tutor.sqlite3"
     path.parent.mkdir()
     monkeypatch.setattr(asia_tutor, "DB", path)
     provider = DemoProvider()
     monkeypatch.setattr(asia_tutor, "model", provider)
-    monkeypatch.setattr(asia_tutor, "start_plan", asia_tutor.try_prepare)
+    monkeypatch.setattr(asia_tutor, "start_plan", graded_only)
     return provider
+
+
+def graded_only():
+    asia_tutor.grade_diagnostic()
+    asia_tutor.try_prepare()
 
 
 def use(monkeypatch, provider):
@@ -161,6 +166,7 @@ def test_a_quote_that_is_not_in_the_answer_downgrades_that_factor_instead_of_fai
         out["observations"]["Types and conversion"] = {"result": "success", "quote": "int(entry) was never written", "reason": "Converted."}
         out["observations"]["Python syntax"] = {"result": "gap", "quote": "", "reason": "The model disagrees with the parser."}
         return out
+    diagnostic(monkeypatch, 1)
     use(monkeypatch, DemoProvider({"asia_assess": mangled}))
     r = send(client(), ENTRANCE[0])
     assert r.status_code == 200, r.text
@@ -171,7 +177,8 @@ def test_a_quote_that_is_not_in_the_answer_downgrades_that_factor_instead_of_fai
     assert r.json()["skills"]["Algorithm"]["n_effective"] == 1
 
 
-def test_no_python_leaves_syntax_and_the_code_only_skills_unassessed(ai):
+def test_no_python_leaves_syntax_and_the_code_only_skills_unassessed(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     r = send(client(), "", plan="Convert each entry, keep the ones that are at least ten and add them.")
     assert r.status_code == 200, r.text
     obs = r.json()["history"][0]["observations"]
@@ -180,16 +187,18 @@ def test_no_python_leaves_syntax_and_the_code_only_skills_unassessed(ai):
     assert client().post("/answer", json={"turn": 1, "plan": "  ", "code": ""}).status_code == 422
 
 
-def test_the_syntax_tree_vetoes_a_claimed_success_the_code_does_not_contain(ai):
+def test_the_syntax_tree_vetoes_a_claimed_success_the_code_does_not_contain(ai, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     assert send(c, ENTRANCE[0]).status_code == 200
-    no_loop = send(c, "def bright_positions(rows):\n    return [(1, 0)]\n").json()["history"][1]
+    send(c, "def bright_positions(rows):\n    return [(1, 0)]\n")
+    send(c, "class Tally:\n    def add(self, text):\n        return int(text)\n")
+    s = send(c, "def leaf_count(tree):\n    total = 0\n    for t in tree:\n        total += 1\n    return total\n").json()
+    no_loop, no_state = s["history"][1:3]
     assert no_loop["observations"]["Iteration and indexing"]["result"] == "unknown"
     assert no_loop["grader"]["Iteration and indexing"] == "deterministic"
-    no_state = send(c, "class Tally:\n    def add(self, text):\n        return int(text)\n").json()["history"][2]
     assert no_state["observations"]["Object state"]["result"] == "gap" and "Checked from the code" in no_state["observations"]["Object state"]["reason"]
     assert no_state["observations"]["Types and conversion"]["result"] == "success"
-    s = send(c, "def leaf_count(tree):\n    total = 0\n    for t in tree:\n        total += 1\n    return total\n").json()
     iterative = s["history"][3]
     assert iterative["observations"]["Recursion"]["result"] == "gap" and iterative["grader"]["Recursion"] == "deterministic"
     assert iterative["observations"]["Iteration and indexing"]["result"] == "success"
@@ -233,54 +242,57 @@ def test_an_unaided_recheck_after_help_is_the_first_counted_observation(ai, monk
 def test_a_server_recorded_hint_makes_the_turn_assisted_whatever_the_checkbox_says(ai, monkeypatch):
     diagnostic(monkeypatch, 1)
     c = client()
-    before = c.get("/state").json()
-    h = c.post("/hint", json={"turn": 0, "plan": PLAN, "code": BROKEN})
+    before = send(c, ENTRANCE[0]).json()
+    ai.calls.clear()
+    h = c.post("/hint", json={"turn": 1, "plan": PLAN, "code": BROKEN})
     assert h.status_code == 200, h.text
     assert h.json()["assisted"] is True and "Line 1" in h.json()["hint"] and h.json()["hints"] == [h.json()["hint"]]
     assert purposes(ai) == ["asia_hint"]
     held = c.get("/state").json()
-    assert held["hints"] == [h.json()["hint"]] and held["turn"] == 0 and held["draft"]["code"] == BROKEN
-    s = send(c, ENTRANCE[0], assisted=False).json()
-    row = s["history"][0]
+    assert held["hints"] == [h.json()["hint"]] and held["turn"] == 1 and held["draft"]["code"] == BROKEN
+    s = send(c, anything(1), assisted=False).json()
+    row = s["history"][1]
     assert (row["assisted"], row["hinted"], row["condition"]) == (True, True, "assisted")
     assert numbers(s) == numbers(before) and s["kind"] == "independent_check" and s["hints"] == []
-    assert {r[0] for r in sql("SELECT condition FROM lm_observations")} == {"assisted"}
-    assert c.post("/hint", json={"turn": 0, "plan": "", "code": ""}).status_code == 409      # a hint for a turn already submitted
+    assert {r[0] for r in sql("SELECT condition FROM lm_observations WHERE source_id='1'")} == {"assisted"}
+    assert c.post("/hint", json={"turn": 1, "plan": "", "code": ""}).status_code == 409      # a hint for a turn already submitted
 
 
-def test_homework_mode_is_recorded_and_never_counted(ai):
+def test_homework_mode_is_recorded_and_never_counted(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
-    s = send(c, ENTRANCE[0], mode="homework").json()
-    assert (s["history"][0]["mode"], s["history"][0]["condition"]) == ("homework", "homework")
-    assert all(v["n_effective"] == 0 for v in s["skills"].values())
+    before = send(c, ENTRANCE[0]).json()
+    s = send(c, anything(1), mode="homework").json()
+    assert (s["history"][1]["mode"], s["history"][1]["condition"]) == ("homework", "homework")
+    assert numbers(s) == numbers(before)
     assert [x["why"] for x in card(c, "py.algorithm")["not_counted"]] == ["homework: not independent evidence"]
-    assert client().post("/answer", json={"turn": 1, "plan": "p", "code": "", "mode": "open-book"}).status_code == 422
+    assert client().post("/answer", json={"turn": 2, "plan": "p", "code": "", "mode": "open-book"}).status_code == 422
 
 
 # (e) repeats
 
-def test_replaying_a_turn_is_refused_and_a_resubmitted_answer_is_never_counted(ai):
+def test_replaying_a_turn_is_refused_and_a_resubmitted_answer_is_never_counted(ai, monkeypatch):
+    diagnostic(monkeypatch, 2)
     c = client()
     body = {"turn": 0, "plan": PLAN, "code": ENTRANCE[0]}
     assert c.post("/answer", json=body).status_code == 200
     replay = c.post("/answer", json=body)
     assert replay.status_code == 409 and sql("SELECT COUNT(*) FROM turns") == [(1,)]
-    assert sql("SELECT COUNT(*) FROM lm_observations") == [(4,)] and purposes(ai).count("asia_assess") == 1
-    first = c.get("/state").json()
     # the same Python pasted into the next exercise is a repeat, not new evidence
     s = send(c, ENTRANCE[0]).json()
     assert s["turn"] == 2 and s["history"][1]["condition"] == "independent_repeat"
-    assert numbers(s) == numbers(first)
+    assert sql("SELECT COUNT(*) FROM lm_observations") == [(7,)] and purposes(ai).count("asia_assess") == 2
     assert [x["why"] for x in card(c, "py.iteration")["not_counted"]] == ["independent_repeat: not independent evidence"]
     assert s["skills"]["Iteration and indexing"]["n_effective"] == 1 and s["skills"]["Iteration and indexing"]["not_counted"] == 1
 
 
 # (h) sparse evidence
 
-def test_a_fresh_database_shows_not_enough_evidence_for_every_skill_and_one_observation_is_thin(ai):
+def test_a_fresh_database_shows_not_enough_evidence_for_every_skill_and_one_observation_is_thin(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     s = c.get("/state").json()
-    assert list(s["skills"]) == list(FACTORS) and s["turn"] == 0 and s["entrance"] == len(TASKS) and s["calibrated"] is False
+    assert list(s["skills"]) == list(FACTORS) and s["turn"] == 0 and s["entrance"] == 1 and s["calibrated"] is False
     for v in s["skills"].values():
         assert v["range_text"].startswith("not enough evidence yet") and "%" not in v["range_text"]
         assert (v["evidence"], v["observations"], v["n_effective"], v["mean"], v["retention"]) == ("none", 0, 0, 0.5, "untested")
@@ -316,7 +328,7 @@ def test_a_new_client_on_the_same_database_resumes_the_same_turn_prompt_and_serv
     assert (resumed["turn"], resumed["title"], resumed["prompt"], resumed["factors"]) == (1, TASKS[1][0], TASKS[1][1], before["factors"])
     assert resumed["draft"] == {k: v for k, v in dict(draft, plan="half a plan, then more").items() if k != "turn"} and resumed["mode"] == "independent"
     assert resumed["history"] == before["history"] and numbers(resumed) == numbers(before)
-    assert sql("SELECT COUNT(*) FROM drafts WHERE turn=1") == [(1,)] and sql("SELECT COUNT(*) FROM lm_observations") == [(4,)]
+    assert sql("SELECT COUNT(*) FROM drafts WHERE turn=1") == [(1,)] and resumed["diagnostic"] == "questions"
     assert client().post("/draft", json=dict(draft, turn=0)).status_code == 409
     done = send(client(), ENTRANCE[1]).json()
     assert done["turn"] == 2 and done["draft"] is None
@@ -351,17 +363,19 @@ def test_after_a_simulated_day_the_selection_is_a_delayed_review_and_retention_f
 # (k) provider failure
 
 def test_a_failed_review_saves_nothing_but_the_draft(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
+    send(c, ENTRANCE[0])
     for provider in (DemoProvider(fail={"asia_assess"}), DemoProvider({"asia_assess": {"observations": {}, "feedback": "x"}}),
                      DemoProvider({"asia_assess": lambda ctx: dict(demo_provider.asia_assess(ctx), feedback="  ")})):
         use(monkeypatch, provider)
-        r = c.post("/answer", json={"turn": 0, "plan": PLAN, "code": ENTRANCE[0], "mode": "hints"})
+        r = c.post("/answer", json={"turn": 1, "plan": PLAN, "code": anything(1), "mode": "hints"})
         assert r.status_code == 503 and "Retry" in r.json()["detail"]
-        assert sql("SELECT COUNT(*) FROM turns") == [(0,)] and sql("SELECT COUNT(*) FROM lm_observations") == [(0,)]
+        assert sql("SELECT COUNT(*) FROM turns") == [(1,)] and sql("SELECT COUNT(*) FROM lm_observations") == [(4,)]
         s = c.get("/state").json()
-        assert s["turn"] == 0 and s["history"] == [] and s["draft"] == {"plan": PLAN, "code": ENTRANCE[0], "assisted": False, "mode": "hints"}
+        assert s["turn"] == 1 and len(s["history"]) == 1 and s["draft"] == {"plan": PLAN, "code": anything(1), "assisted": False, "mode": "hints"}
     use(monkeypatch, DemoProvider())
-    assert send(c, ENTRANCE[0]).status_code == 200                      # the same turn can still be submitted
+    assert send(c, anything(1)).status_code == 200                      # the same turn can still be submitted
 
 
 def test_a_failed_practice_keeps_the_graded_turn_and_the_retry_does_not_grade_again(ai, monkeypatch):
@@ -397,13 +411,14 @@ def test_read_routes_never_call_the_provider(ai, monkeypatch):
 
 # explanation and graph
 
-def test_explain_and_graph_come_from_the_shared_core(ai):
+def test_explain_and_graph_come_from_the_shared_core(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
     entrance(c, 1)
     out = c.get("/explain").json()
     assert out["sealed"] is False and out["calibrated"] is False and out["disclaimer"] and out["assumptions"]
     assert [k["skill_id"] for k in out["skills"]] == list(IDS)
-    assert out["why_this_question"]["rule"] == "entrance" and out["why_this_question"]["label"] == "Iteration and indexing"
+    assert out["why_this_question"]["rule"] == "diagnostic" and out["why_this_question"]["label"] == "Object state"
     assert out["baseline"]["insufficient_data"] is True and out["baseline"]["scores"] is None
     algorithm = out["skills"][0]
     assert [x["why"] for x in algorithm["counted"]] == ["independent, new task family"] and algorithm["readiness"]["unmet"]
@@ -419,20 +434,22 @@ def test_explain_and_graph_come_from_the_shared_core(ai):
 
 # exam mode
 
-def test_exam_mode_stores_feedback_and_withholds_it_until_the_next_turn(ai):
+def test_exam_mode_stores_feedback_and_withholds_it_until_the_next_turn(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
     c = client()
-    r = send(c, ENTRANCE[0], mode="exam")
+    send(c, ENTRANCE[0])
+    r = send(c, anything(1), mode="exam")
     assert r.status_code == 200, r.text
     for s in (r.json(), c.get("/state").json()):
-        held = s["history"][0]
+        held = s["history"][1]
         assert held["withheld"] is True and held["feedback"] == "" and held["observations"] == {} and held["diagnosis"] is None
-        assert held["plan"] == PLAN and held["code"] == ENTRANCE[0] and held["mode"] == "exam"
+        assert held["plan"] == PLAN and held["code"] == anything(1) and held["mode"] == "exam"
     assert c.get("/explain").json() == {"sealed": True}
-    saved = json.loads(sql("SELECT body FROM turns WHERE turn=0")[0][0])
+    saved = json.loads(sql("SELECT body FROM turns WHERE turn=1")[0][0])
     assert saved["feedback"].strip() and saved["observations"]["Algorithm"]["result"] == "success" and "withheld" not in saved
-    s = send(c, ENTRANCE[1]).json()
-    assert "withheld" not in s["history"][0] and s["history"][0]["feedback"] == saved["feedback"]
-    assert s["history"][0]["observations"] == saved["observations"] and c.get("/explain").json()["sealed"] is False
+    s = send(c, anything(2)).json()
+    assert "withheld" not in s["history"][1] and s["history"][1]["feedback"] == saved["feedback"]
+    assert s["history"][1]["observations"] == saved["observations"] and c.get("/explain").json()["sealed"] is False
 
 
 # rows written before this version
@@ -504,8 +521,9 @@ def test_legacy_rows_without_new_keys_load_and_backfill_to_the_same_estimates(ai
     assert after.json()["skills"]["Object state"]["observations"] == expected["Object state"]["observations"] + 1
 
 
-def test_the_stored_prior_is_the_estimate_a_replay_makes_before_each_observation(ai, clock):
+def test_the_stored_prior_is_the_estimate_a_replay_makes_before_each_observation(ai, clock, monkeypatch):
     from tutor import learner_model, ledger
+    diagnostic(monkeypatch, 3)
     c = client()
     for n in range(3):
         clock.now = T0 + 60 * n
@@ -586,18 +604,18 @@ def aimed_skills(state, start):
 def test_hints_on_every_turn_do_not_keep_selection_on_one_skill(ai, monkeypatch):
     diagnostic(monkeypatch, 4)
     c = client()
-    entrance(c, 3)
-    for n in range(12):                                                       # entrance task 4 and every later turn: hint, then a sound answer
+    entrance(c)
+    for n in range(11):                                                       # every turn: hint, then a sound answer
         turn = c.get("/state").json()["turn"]
         assert c.post("/hint", json={"turn": turn, "plan": PLAN, "code": ""}).status_code == 200
-        s = send(c, ENTRANCE[3] if n == 0 else anything(10 + n)).json()
+        s = send(c, anything(10 + n)).json()
         assert s["history"][-1]["condition"] == "assisted"
     skills = aimed_skills(s, 4)
     runs = [len(list(group)) for _, group in __import__("itertools").groupby(skills)]
     assert max(runs) <= asia_tutor.STUCK, skills                              # at most two turns in a row on one skill
     assert set(skills) == {"py.recursion", "py.object_state"}, skills         # Object state is practised between the Recursion attempts
     assert skills.count("py.object_state") >= 4
-    assert s["skills"]["Recursion"]["n_effective"] == 0                       # helped work still counts for nothing
+    assert s["skills"]["Recursion"]["n_effective"] == 1                       # the unaided diagnostic answer; helped work counts for nothing
     moved = next(r for r in s["history"] if (r["why"].get("detail") or {}).get("set_aside"))
     assert "could not be counted" in moved["why"]["reason"] and moved["why"]["skill_id"] != moved["why"]["detail"]["set_aside"]
 
@@ -637,7 +655,8 @@ def test_a_syntax_drill_answered_without_its_construct_is_not_a_counted_success(
     assert [x["why"] for x in syntax["not_counted"]] == ["not assessed or grade uncertain"]
 
 
-def test_recursion_written_with_map_on_the_built_in_task_is_not_turned_into_a_gap(ai):
+def test_recursion_written_with_map_on_the_built_in_task_is_not_turned_into_a_gap(ai, monkeypatch):
+    diagnostic(monkeypatch, 4)
     c = client()
     entrance(c, 3)
     s = send(c, "def leaf_count(tree):\n    if isinstance(tree, int):\n        return 1\n    return sum(map(leaf_count, tree))\n").json()
@@ -649,14 +668,16 @@ def test_recursion_written_with_map_on_the_built_in_task_is_not_turned_into_a_ga
 # exam practice withholds everything derived from the withheld turn
 
 def exam_world(monkeypatch, tmp_path, name, code, lead):
-    """A fresh database: `lead` clean entrance turns, then one exam-practice answer. Returns (pre-turn state, answer response, /state)."""
+    """A fresh database: a four-question diagnostic, clean practice up to turn `lead`, then one exam-practice answer. Returns (pre-turn state, answer response, /state)."""
     path = tmp_path / name / "asia_tutor.sqlite3"
     path.parent.mkdir()
     diagnostic(monkeypatch, 4)
     monkeypatch.setattr(asia_tutor, "DB", path)
     monkeypatch.setattr(asia_tutor, "model", DemoProvider())
     c = client()
-    before = entrance(c, lead)
+    before = entrance(c)
+    for n in range(4, lead):
+        before = send(c, anything(30 + n)).json()
     r = send(c, code, mode="exam")
     assert r.status_code == 200, r.text
     return c, before, r.json(), c.get("/state").json()
@@ -670,9 +691,9 @@ def public(state):
     return out
 
 
-@pytest.mark.parametrize("lead", [0, 4])
+@pytest.mark.parametrize("lead", [4, 6])
 def test_exam_practice_shows_nothing_derived_from_the_withheld_turn(ai, monkeypatch, tmp_path, clock, lead):
-    good = ENTRANCE[0] if lead == 0 else anything(7)
+    good = anything(7)
     c, before, answered, state = exam_world(monkeypatch, tmp_path, "broken", BROKEN, lead)
     _, _, clean_answered, clean_state = exam_world(monkeypatch, tmp_path, "clean", good, lead)
     # a broken def header and a clean answer are indistinguishable until the next attempt is submitted
@@ -688,7 +709,7 @@ def test_exam_practice_shows_nothing_derived_from_the_withheld_turn(ai, monkeypa
     saved = stored_rows()[-1]
     assert saved["observations"]["Python syntax"]["result"] == "gap" and saved["gap"]["syntax_tag"] == "def_header"    # stored in full
     practice = [ctx for p, ctx in asia_tutor.model.calls if p == "asia_practice"]
-    assert all(ctx["observations"] is None for ctx in practice[-1:]) if lead else practice == []
+    assert all(ctx["observations"] is None for ctx in practice[-1:])
     # the next submission releases it: the gap, the moved estimate and the real explanation appear
     released = send(c, anything(8)).json()
     assert released["sealed"] is False and "withheld" not in released["history"][-2]
@@ -707,23 +728,26 @@ class Recorder(DemoProvider):
 
 def test_hints_are_refused_when_working_alone_and_worded_by_mode(ai, monkeypatch):
     fake = use(monkeypatch, Recorder())
+    diagnostic(monkeypatch, 1)
     c = client()
+    send(c, ENTRANCE[0])
+    fake.calls.clear()
     for mode in ("independent", "exam"):
-        r = c.post("/hint", json={"turn": 0, "plan": PLAN, "code": "", "mode": mode})
+        r = c.post("/hint", json={"turn": 1, "plan": PLAN, "code": "", "mode": mode})
         assert r.status_code == 409 and "Hints are off" in r.json()["detail"]
     assert fake.calls == [] and sql("SELECT COUNT(*) FROM hints") == [(0,)] and c.get("/state").json()["hints"] == []
-    s = send(c, ENTRANCE[0], mode="independent").json()                       # no hint was stored, so the turn counts
-    assert s["history"][0]["condition"] == "independent_unfamiliar"
+    s = send(c, anything(1), mode="independent").json()                       # no hint was stored, so the turn counts
+    assert s["history"][1]["condition"] == "independent_unfamiliar"
     for mode in ("hints", "guided", "homework"):
-        r = c.post("/hint", json={"turn": 1, "plan": PLAN, "code": "", "mode": mode})
+        r = c.post("/hint", json={"turn": 2, "plan": PLAN, "code": "", "mode": mode})
         assert r.status_code == 200, r.text
     prompts = [system for purpose, system in fake.systems if purpose == "asia_hint"]
     assert len(set(prompts)) == 3 and all(p.startswith(asia_tutor.HINT) for p in prompts)
     assert "one short pointer" in prompts[0] and "next step" in prompts[1] and "homework" in prompts[2]
     assert [ctx["mode"] for p, ctx in fake.calls if p == "asia_hint"] == ["hints", "guided", "homework"]
     assert c.get("/state").json()["draft"]["mode"] == "homework"
-    assert c.post("/hint", json={"turn": 1, "plan": PLAN, "code": ""}).status_code == 200      # no mode: guided, as before
-    assert send(c, ENTRANCE[1], mode="hints").json()["history"][1]["condition"] == "assisted"  # any stored hint still makes it assisted
+    assert c.post("/hint", json={"turn": 2, "plan": PLAN, "code": ""}).status_code == 200      # no mode: guided, as before
+    assert send(c, anything(2), mode="hints").json()["history"][2]["condition"] == "assisted"  # any stored hint still makes it assisted
 
 
 # cross-site requests
@@ -782,3 +806,118 @@ def test_format_lays_out_valid_python_and_leaves_the_rest_alone(ai):
     assert ask("x = 1\n") == "x = 1\n"
     assert ask(BROKEN) is None
     assert client.get("/editor.js").status_code == 200
+
+
+# the diagnostic gives nothing away until it is over
+
+def test_the_diagnostic_shows_nothing_about_any_answer_until_all_are_graded(ai, monkeypatch):
+    """Right and wrong answers look the same, and the model is not asked until the last question is in."""
+    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    seen = {}
+    for kind in ("right", "wrong"):
+        monkeypatch.setattr(asia_tutor, "DB", asia_tutor.DB.with_name(kind + ".sqlite3"))
+        c = client()
+        fresh = c.get("/state").json()
+        assert (fresh["diagnostic"], fresh["mode"]) == ("questions", "independent")
+        for n in range(len(TASKS)):
+            s = c.post("/answer", json={"turn": n, "mode": "exam", "plan": PLAN, "code": ENTRANCE[n] if kind == "right" else BROKEN}).json()
+            seen.setdefault(n, []).append(s)
+            assert s["skills"] == fresh["skills"] and s["hints"] == [] and s["sealed"] is False
+            for row in s["history"]:
+                assert row["withheld"] is True and (row["feedback"], row["observations"]) == ("", {})
+                assert (row["grader"], row["parser_error"], row["gap"], row["why"], row["condition"]) == (None,) * 5
+            assert c.get("/explain").json() == {"sealed": True}
+            assert c.post("/hint", json={"turn": n + 1, "plan": PLAN, "code": BROKEN}).status_code == 409
+        assert (s["diagnostic"], s["practice_pending"], s["prompt"]) == ("review", True, "") and ai.calls == []
+        assert c.post("/practice").status_code == 409 and sql("SELECT COUNT(*) FROM lm_observations") == [(0,)]
+
+    def public(s):
+        rows = [{k: v for k, v in r.items() if k not in ("code", "created")} for r in s["history"]]
+        return json.dumps([{k: v for k, v in s.items() if k not in ("history", "now")}, rows])
+    assert all(public(right) == public(wrong) for right, wrong in seen.values())
+    asia_tutor.grade_diagnostic()
+    s = c.get("/state").json()
+    assert s["diagnostic"] is None and s["mode"] == "guided" and s["skills"]["Python syntax"]["n_effective"] == 1     # the same broken code ten times counts once
+    assert all(r["feedback"] and "withheld" not in r and "ungraded" not in r for r in s["history"])
+
+
+def test_an_answer_graded_by_the_earlier_release_is_withheld_too(ai):
+    c = client()
+    send(c, ENTRANCE[0])
+    row = stored_rows()[0]
+    row.update(observations={"Algorithm": {"result": "gap", "quote": "", "reason": "graded at once"}}, feedback="graded at once")
+    del row["ungraded"]
+    with closing(sqlite3.connect(asia_tutor.DB)) as db, db:
+        db.execute("UPDATE turns SET body=?", (json.dumps(row),))
+    assert "graded at once" not in c.get("/state").text
+
+
+def test_grading_that_stops_half_way_continues_without_grading_again(ai, monkeypatch):
+    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    c = client()
+    entrance(c)
+    asked = []
+
+    def fails_on_the_fourth(context):
+        asked.append(context["problem"])
+        if len(asked) == 4:
+            raise asia_tutor.AIUnavailable("down")
+        return demo_provider.asia_assess(context)
+    use(monkeypatch, DemoProvider({"asia_assess": fails_on_the_fourth}))
+    with pytest.raises(asia_tutor.AIUnavailable):
+        asia_tutor.grade_diagnostic()
+    s = c.get("/state").json()
+    assert s["diagnostic"] == "review" and all(r["withheld"] for r in s["history"]) and len(sql("SELECT DISTINCT source_id FROM lm_observations")) == 3
+    asia_tutor.grade_diagnostic()
+    assert asked == [t[1] for t in TASKS[:4]] + [t[1] for t in TASKS[3:]] and c.get("/state").json()["diagnostic"] is None
+    count = sql("SELECT COUNT(*) FROM lm_observations")
+    asia_tutor.grade_diagnostic()
+    assert len(asked) == 11 and sql("SELECT COUNT(*) FROM lm_observations") == count
+
+
+def test_one_answer_the_model_cannot_grade_does_not_block_the_others(ai, monkeypatch):
+    from tutor.ai import AIUnusable
+
+    def refuses_two(context):
+        if context["problem"] == TASKS[1][1]:
+            return {"observations": {}}
+        if context["problem"] == TASKS[4][1]:
+            raise AIUnusable("filtered")
+        return demo_provider.asia_assess(context)
+    use(monkeypatch, DemoProvider({"asia_assess": refuses_two}))
+    s = entrance(client())
+    assert s["diagnostic"] is None and s["practice_pending"] is False
+    for n in (1, 4):
+        row = s["history"][n]
+        assert row["observations"].pop("Python syntax")["result"] == "success" and "could not be graded" in row["feedback"]
+        assert {o["result"] for o in row["observations"].values()} == {"unknown"}
+    assert s["history"][9]["observations"]["Recursion"]["result"] == "success"
+
+
+def test_an_answer_still_being_graded_when_the_record_is_reset_is_not_saved(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
+    c = client()
+    send(c, ENTRANCE[0])
+
+    def reset_meanwhile(context):
+        assert c.post("/reset", json={"turns": 1}).status_code == 200
+        return demo_provider.asia_assess(context)
+    use(monkeypatch, DemoProvider({"asia_assess": reset_meanwhile}))
+    assert c.post("/answer", json={"turn": 1, "plan": PLAN, "code": anything(1)}).status_code == 409
+    s = c.get("/state").json()
+    assert (s["turn"], s["diagnostic"]) == (0, "questions") and sql("SELECT COUNT(*) FROM turns") == [(0,)]
+
+
+def test_reset_erases_the_record_only_when_the_count_matches_and_keeps_a_copy(ai):
+    c = client()
+    fresh = c.get("/state").json()
+    send(c, ENTRANCE[0])
+    c.post("/draft", json={"turn": 1, "plan": "half", "code": ""})
+    assert c.post("/reset").status_code == 422 and c.post("/reset", json={"turns": 2}).status_code == 409
+    assert sql("SELECT COUNT(*) FROM turns") == [(1,)]
+    done = c.post("/reset", json={"turns": 1}).json()
+    s = c.get("/state").json()
+    assert done["erased"] == 1 and {k: v for k, v in s.items() if k != "now"} == {k: v for k, v in fresh.items() if k != "now"}
+    with closing(sqlite3.connect(asia_tutor.DB.with_name(done["copy"]))) as old:
+        assert old.execute("SELECT COUNT(*) FROM turns").fetchone() == (1,)
+    assert send(c, ENTRANCE[0]).json()["turn"] == 1

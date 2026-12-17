@@ -79,10 +79,11 @@ def test_b_ends_with_a_parser_decided_gap_then_an_unaided_syntax_success(full):
     body = scenario(full, "B")
     end = body["end_state"]
     syntax = [row["what"].split(",")[0] for row in end["python_syntax"]["counted"]]
-    assert syntax == ["Gap"] + ["Success"] * 7 + ["Gap", "Success"]         # question 3 was answered with a hint and is not counted
+    assert syntax == ["Gap"] + ["Success"] * 7 + ["Gap", "Success"]         # question 3 was answered with help and is not counted
     assert end["turns"] == 11 and end["open_exercise"].startswith("Study plan step 1")
     steps = {s["action"]: s["key_response_fields"] for s in body["steps"]}
-    wrong = steps["Submit a sound plan and Python that does not parse"]
+    assert steps["Submit a sound plan and Python that does not parse"]["shown"] == {"withheld": True, "feedback": "", "observations": {}, "parser_error": None}
+    wrong = steps["Read the feedback on the first answer, now that the diagnostic is over"]
     assert wrong["observations"]["Python syntax"] == "gap" and wrong["graders"]["Python syntax"] == "deterministic"
     assert wrong["observations"]["Algorithm"] == "success" and wrong["diagnosis"] == "Plan is sound; the difficulty is Python syntax."
     drill = steps["The next exercise could not be generated; retry"]

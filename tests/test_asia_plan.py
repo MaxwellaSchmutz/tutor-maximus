@@ -37,7 +37,7 @@ def test_the_tenth_answer_starts_the_planner_and_practice_follows_its_first_step
     assert c.get("/state").json()["plan"]["status"] == "none" and c.post("/plan").status_code == 409
     s = entrance(c)
     view = s["plan"]
-    assert view["status"] == "ready" and [x["state"] for x in view["stages"]] == ["done"] * 6 and count(ai, READS) == len(TASKS)
+    assert view["status"] == "ready" and [x["state"] for x in view["stages"]] == ["done"] * 7 and count(ai, READS) == len(TASKS)
     assert [u["unit"] for u in view["plan"]["map"]] == [u["id"] for u in UNITS] and view["new_answers"] == 0
     assert (s["why"]["rule"], s["title"], s["factors"][0]) == ("plan", "Study plan step 1 · Types and conversion", "Types and conversion")
     context = next(ctx for p, ctx in ai.calls if p == "asia_practice")
@@ -55,11 +55,11 @@ def test_the_page_can_show_which_stage_is_running(ai, monkeypatch):
             seen.append((active[0]["id"], active[0]["progress"]))
             return demo_provider.DEFAULTS[name](context)
         return call
-    names = [READS, "asia_plan_map", "asia_plan_causes", "asia_plan_write", "asia_plan_check", "asia_practice"]
+    names = ["asia_assess", READS, "asia_plan_map", "asia_plan_causes", "asia_plan_write", "asia_plan_check", "asia_practice"]
     use(monkeypatch, DemoProvider({n: watched(n) for n in names}))
     c = client()
     entrance(c)
-    assert seen == [("read", f"{n} of 10") for n in range(1, 11)] + [("map", None), ("causes", None), ("write", None), ("check", "round 1"), ("exercise", None)]
+    assert seen == [("grade", f"{n} of 10") for n in range(1, 11)] + [("read", f"{n} of 10") for n in range(1, 11)] + [("map", None), ("causes", None), ("write", None), ("check", "round 1"), ("exercise", None)]
 
 
 def test_a_failed_stage_keeps_what_was_finished_and_continues_from_there(ai, monkeypatch):
@@ -67,12 +67,38 @@ def test_a_failed_stage_keeps_what_was_finished_and_continues_from_there(ai, mon
     c = client()
     s = entrance(c)
     assert s["plan"]["status"] == "failed" and s["plan"]["error"] and s["practice_pending"] is True and s["plan"]["plan"] is None
-    assert [x["state"] for x in s["plan"]["stages"]] == ["done", "done", "failed", "waiting", "waiting", "waiting"]
+    assert [x["state"] for x in s["plan"]["stages"]] == ["done", "done", "done", "failed", "waiting", "waiting", "waiting"]
     assert count(fake, "asia_plan_causes") == asia_tutor.PLAN_TRIES
     fake.fail.clear()
     assert c.post("/plan").json()["status"] == "ready"
     assert count(fake, READS) == 10 and count(fake, "asia_plan_map") == 1
     assert c.get("/state").json()["why"]["rule"] == "plan"
+
+
+def test_a_failed_grade_is_retried_from_the_answer_it_stopped_at(ai, monkeypatch):
+    fake = use(monkeypatch, DemoProvider(fail={"asia_assess"}))
+    c = client()
+    s = entrance(c)
+    assert (s["diagnostic"], s["plan"]["status"], s["plan"]["stages"][0]["state"]) == ("review", "failed", "failed")
+    assert all(r["withheld"] for r in s["history"]) and c.post("/practice").status_code == 409
+    fake.fail.clear()
+    assert c.post("/plan").json()["status"] == "ready" and c.get("/state").json()["diagnostic"] is None
+
+
+def test_a_server_that_stopped_right_after_the_last_answer_still_grades_and_plans(ai, monkeypatch):
+    start = asia_tutor.start_plan
+    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    c = client()
+    s = entrance(c)
+    assert (s["diagnostic"], s["plan"]["status"]) == ("review", "none")       # the page posts /plan when it sees this
+    monkeypatch.setattr(asia_tutor, "start_plan", start)
+    assert c.post("/plan").json()["status"] == "ready"
+
+
+def test_no_plan_is_built_from_an_unfinished_diagnostic(ai):
+    entrance(client(), 3)
+    asia_tutor.start_plan()
+    assert sql("SELECT COUNT(*) FROM plans") == [(0,)]
 
 
 def test_practice_without_a_plan_is_possible_while_the_planner_is_unavailable(ai, monkeypatch):
@@ -158,9 +184,10 @@ def test_a_new_syntax_slip_is_drilled_before_the_plan_goes_on(ai):
 def test_a_skipped_question_moves_no_estimate_and_reaches_the_planner(ai):
     c = client()
     s = c.post("/answer", json={"turn": 0, "plan": "", "code": "", "skip": True}).json()
-    assert s["history"][0]["skipped"] is True and {o["result"] for o in s["history"][0]["observations"].values()} == {"unknown"}
-    assert all(v["n_effective"] == 0 for v in s["skills"].values()) and count(ai, "asia_assess") == 0 and s["task_id"] == "task:1"
-    entrance(c)
+    assert s["history"][0]["skipped"] is True and s["task_id"] == "task:1"
+    s = entrance(c)
+    assert {o["result"] for o in s["history"][0]["observations"].values()} == {"unknown"} and count(ai, "asia_assess") == 9
+    assert s["skills"]["Types and conversion"]["not_counted"] >= 1
     notes = next(ctx for p, ctx in ai.calls if p == "asia_plan_map")["notes"]
     assert notes[0]["skipped"] is True and count(ai, READS) == 9
     assert c.post("/answer", json={"turn": 10, "plan": "", "code": "", "skip": True}).status_code == 409
@@ -168,9 +195,9 @@ def test_a_skipped_question_moves_no_estimate_and_reaches_the_planner(ai):
 
 def test_a_withheld_exam_answer_is_not_read_by_the_planner(ai):
     c = client()
-    entrance(c, 9)
-    s = c.post("/answer", json={"turn": 9, "plan": PLAN, "code": BROKEN, "mode": "exam"}).json()
-    assert s["sealed"] is True and s["plan"]["status"] == "ready" and count(ai, READS) == 9 and s["plan"]["new_answers"] == 0
+    entrance(c)
+    s = c.post("/answer", json={"turn": 10, "plan": PLAN, "code": BROKEN, "mode": "exam"}).json()
+    assert s["sealed"] is True and s["plan"]["new_answers"] == 0 and c.post("/plan").json()["status"] == "ready" and count(ai, READS) == 10
     assert "Python syntax" not in json.dumps(s["plan"]["plan"]["causes"]) and s["prompt"]
     assert send(c, anything(5)).json()["plan"]["new_answers"] == 2
 

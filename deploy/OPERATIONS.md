@@ -48,6 +48,8 @@ sudo docker compose -p tutor -f /opt/tutor/repo/deploy/ec2.yaml start
 sudo systemctl start tutor-update.timer
 ```
 
+To give the Python tutor to someone from question 1, send `POST /asia/reset` with `{"turns": n}`, where n is the number of saved answers. The old file stays in `python-data` as `asia_tutor-before-reset-<time>.sqlite3`.
+
 Restore (containers and timer stopped):
 
 ```sh

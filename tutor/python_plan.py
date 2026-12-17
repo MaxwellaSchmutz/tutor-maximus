@@ -7,7 +7,8 @@ output of every stage, so a build that stops continues where it was.
 """
 from .course_python import FACTORS, UNITS
 
-STAGES = (("read", "Reading each of your answers closely"),
+STAGES = (("grade", "Grading your answers"),
+          ("read", "Reading each of your answers closely"),
           ("map", "Mapping what you know across the course"),
           ("causes", "Finding what is behind the difficulties"),
           ("write", "Writing your study plan"),

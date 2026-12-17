@@ -580,21 +580,11 @@ def scenario_b(w, r):
             all(v["range_text"].startswith("not enough evidence yet") for v in start["skills"].values()))
 
     state = w.py("POST", "/answer", {"turn": 0, "plan": PLAN, "code": BROKEN, "mode": "independent"})
-    row = state["history"][0]
-    claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess")
+    held = state["history"][0]
     r.step("Submit a sound plan and Python that does not parse", "POST /answer {turn: 0, plan, code}", plan=PLAN, code_first_line=BROKEN.splitlines()[0],
-           parser=row["parser_error"], observations={f: o["result"] for f, o in row["observations"].items()}, graders=row["grader"],
-           diagnosis=row["diagnosis"][0]["text"], next_question=state["title"])
-    r.check("the parser decides syntax: a gap, graded deterministically, although the fake model claimed success",
-            row["observations"]["Python syntax"]["result"] == "gap" and row["grader"]["Python syntax"] == "deterministic"
-            and claimed["parser_error"] and row["observations"]["Python syntax"]["reason"].startswith("Line 1"), row["observations"]["Python syntax"])
-    r.check("the plan is credited: Algorithm success", row["observations"]["Algorithm"]["result"] == "success", row["observations"]["Algorithm"])
-    r.check("diagnosis: 'Plan is sound; the difficulty is Python syntax.'", row["diagnosis"] == [{"code": "notation_not_concept", "text": "Plan is sound; the difficulty is Python syntax."}], row["diagnosis"])
-    r.check("skill evidence: one counted observation each for Algorithm and Python syntax, none for the skills the broken code hid",
-            {f: v["n_effective"] for f, v in state["skills"].items()} == {"Algorithm": 1, "Python syntax": 1, "Types and conversion": 0,
-                                                                         "Iteration and indexing": 0, "Object state": 0, "Recursion": 0},
-            {f: v["n_effective"] for f, v in state["skills"].items()})
-    r.check("all skills still say 'not enough evidence yet'", all(v["range_text"].startswith("not enough evidence yet") for v in state["skills"].values()))
+           shown={k: held[k] for k in ("withheld", "feedback", "observations", "parser_error")}, next_question=state["title"])
+    r.check("no feedback of any kind: the answer is saved, not graded, and no estimate moves", held["withheld"] is True and not held["feedback"] and not held["observations"]
+            and held["parser_error"] is None and state["skills"] == start["skills"] and not any(p == "asia_assess" for p, _ in w.asia_ai.calls), held)
     r.check("the diagnostic goes straight on to its second question", (state["kind"], state["task_id"], state["entrance"]) == ("entrance", "task:1", 10), state["task_id"])
     replay = w.py("POST", "/answer", {"turn": 0, "plan": PLAN, "code": BROKEN, "mode": "independent"}, expect=409)
     again = w.py("GET", "/state")
@@ -602,24 +592,32 @@ def scenario_b(w, r):
     r.check("the repeated submission is refused (409) and one turn is stored", replay.status_code == 409 and len(again["history"]) == 1 and again["turn"] == 1)
 
     while again["entrance_done"] < 9:
-        if again["task_id"] == "task:2":      # the class question: the learner asks for a hint first, so the server records the turn as assisted
-            w.py("POST", "/hint", {"turn": again["turn"], "plan": PLANS, "code": "class Tally:\n    count = 0\n"})
         w.clock.jump(0.15, "the learner writes the next answer")
-        again = w.submit(w.solve(again))
+        again = w.submit(w.solve(again), assisted=again["task_id"] == "task:2")      # the class question: the learner says they had help
     w.asia_ai.fail.add("asia_practice")      # a simulated provider outage while the first exercise is generated
     w.clock.jump(0.15, "the learner writes the last answer, with the colon missing again")
     state = w.submit(w.solve(again))
     started, view = state["plan"], w.planned()
     plan = view["plan"]
+    after = w.py("GET", "/state")
     r.step("Finish the ten questions; the planning agent starts by itself", "POST /answer for each question; GET /plan until it is built", on_submit=started["status"],
-           stages=[s["label"] for s in started["stages"]], conditions=[h["condition"] for h in state["history"]], behind_the_difficulties=[c["title"] for c in plan["causes"]],
+           stages=[s["label"] for s in started["stages"]], conditions=[h["condition"] for h in after["history"]], behind_the_difficulties=[c["title"] for c in plan["causes"]],
            steps=[s["title"] for s in plan["steps"]])
     r.check("ten questions, no exercise in between", [h["task_id"] for h in state["history"]] == [f"task:{n}" for n in range(10)])
-    r.check("the page is given six stages to show, and all of them finish", len(started["stages"]) == 6 and started["status"] in ("building", "ready")
+    r.check("the page is given seven stages to show, and all of them finish", len(started["stages"]) == 7 and started["status"] in ("building", "ready")
             and view["status"] == "ready" and all(s["state"] == "done" for s in view["stages"]), view["stages"])
     r.check("the plan starts from the difficulty that came back: Python syntax, in answers 1 and 10", plan["causes"][0]["skill"] == "Python syntax"
             and plan["causes"][0]["turns"] == [0, 9] and plan["steps"][0]["skill"] == "Python syntax", plan["causes"])
-    state = w.py("GET", "/state")
+    state, row = after, after["history"][0]
+    claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess")
+    r.step("Read the feedback on the first answer, now that the diagnostic is over", "GET /state", parser=row["parser_error"],
+           observations={f: o["result"] for f, o in row["observations"].items()}, graders=row["grader"], diagnosis=row["diagnosis"][0]["text"])
+    r.check("the parser decides syntax: a gap, graded deterministically, although the fake model claimed success",
+            row["observations"]["Python syntax"]["result"] == "gap" and row["grader"]["Python syntax"] == "deterministic"
+            and claimed["parser_error"] and row["observations"]["Python syntax"]["reason"].startswith("Line 1"), row["observations"]["Python syntax"])
+    r.check("the plan is credited: Algorithm success", row["observations"]["Algorithm"]["result"] == "success", row["observations"]["Algorithm"])
+    r.check("diagnosis: 'Plan is sound; the difficulty is Python syntax.'", row["diagnosis"] == [{"code": "notation_not_concept", "text": "Plan is sound; the difficulty is Python syntax."}], row["diagnosis"])
+    r.check("the skills the broken code hid are unknown, not gaps", {o["result"] for f, o in row["observations"].items() if f not in ("Algorithm", "Python syntax")} == {"unknown"}, row["observations"])
     r.check("provider failure: the answers and the plan are saved and the next exercise is pending", state["practice_pending"] is True and len(state["history"]) == 10)
     failed = w.py("POST", "/practice", expect=503)
     w.asia_ai.fail.clear()
@@ -796,7 +794,7 @@ def scenario_d(w, r):
             and day_one[0]["next"] == "Independent check \u00b7 Python syntax", day_one)
     r.check("the step moved only on unaided successes, and two of them finished it", [t["step_1_successes"] for t in day_one] == [0, 1, 2]
             and day_one[2]["next"].startswith("Study plan step 2"), day_one)
-    r.check("the class question answered with a hint is still not counted", whys(states["not_counted"]) == ["assisted: not independent evidence"], states)
+    r.check("the class question answered with help is still not counted", whys(states["not_counted"]) == ["assisted: not independent evidence"], states)
     draft = {"turn": state["turn"], "plan": "Handle the empty case first.", "code": w.solve(state).splitlines()[0] + "\n", "assisted": False, "mode": "independent"}
     w.py("POST", "/draft", draft)
     py_before, math_before = w.py("GET", "/state"), w.view(sid)
@@ -857,7 +855,7 @@ def scenario_d(w, r):
     r.check("Python: a passed delayed check gives retention 'demonstrated' and a 3-day interval", bool(passed) and (passed["retention"], passed["interval_days"]) == ("demonstrated", 3), passed)
     r.check("Python: a failed delayed check gives 'gap_observed' and the shortest interval, decided from the code itself",
             bool(failed) and (failed["skill"], failed["retention"], failed["interval_days"]) == ("Object state", "gap_observed", 1) and failed["reason"].startswith("Checked from the code"), failed)
-    r.check("Python: the hinted answer from day one is still recorded and still not counted", whys(states["not_counted"]) == ["assisted: not independent evidence"], states["not_counted"])
+    r.check("Python: the helped answer from day one is still recorded and still not counted", whys(states["not_counted"]) == ["assisted: not independent evidence"], states["not_counted"])
 
     w.clock.jump(73, "three more days away")
     told = w.get(MATH + "/explain")

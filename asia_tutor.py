@@ -18,7 +18,7 @@ import black
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from tutor.ai import DeepSeek, AIUnavailable
+from tutor.ai import DeepSeek, AIUnavailable, AIUnusable
 from tutor import codecheck, config, explain, kgraph, learner_model, ledger, predict_eval, python_plan, registry, selector
 from tutor.coredb import CoreDB, meta_get, meta_set
 from tutor.course_python import COURSE_ID, FACTORS, IDS, LABEL, PRIMARY, SKILL_ID, SPEC, TASKS, UNITS
@@ -74,6 +74,9 @@ class Hint(BaseModel):
 
 class Code(BaseModel):
     code: str = Field(max_length=10000)
+
+class Reset(BaseModel):
+    turns: int = Field(ge=1)
 
 def connect():
     c=sqlite3.connect(DB,timeout=10)
@@ -178,11 +181,10 @@ def posterior(estimates,now):
             range_text=explain.range_text(seen if e["n_effective"] else None),review=e["review"],not_counted=sum(e["tallies"].values()))
     return out
 
-def entrance_why(i,passed=None):
+def entrance_why(i):
     return dict(skill_id=IDS[PRIMARY[i]],kind="entrance",rule="entrance",inputs={},detail=dict(task_id="task:%d"%i),
         reason="Entrance task %d of %d. The entrance tasks are fixed so that every skill is observed once before practice is chosen."%(i+1,len(TASKS)),
-        alternatives=[dict(skill_id=passed["skill_id"],kind=passed["kind"],why_not="the entrance assessment is finished first")] if passed and passed.get("skill_id") else [],
-        selector_version=selector.SELECTOR_VERSION)
+        alternatives=[],selector_version=selector.SELECTOR_VERSION)
 
 def exercise(why):
     kind=why.get("kind")
@@ -208,14 +210,18 @@ def current(rows):
             why=why,skill_id=why.get("skill_id"),done=done)
     title,prompt,indices=TASKS[done]
     return dict(kind="entrance",task_id="task:%d"%done,title=title,prompt=prompt,factors=[FACTORS[i] for i in indices],pending=False,
-        why=why if why.get("kind")=="entrance" else entrance_why(done),skill_id=IDS[PRIMARY[done]],done=done)
+        why=entrance_why(done),skill_id=IDS[PRIMARY[done]],done=done)
 
-def shown(row,i,latest):
+def diagnostic_stage(rows):
+    # questions: still being answered. review: all answered, not all graded. None: over. Nothing is shown about any answer until None.
+    return "questions" if current(rows)["kind"]=="entrance" else "review" if any(r.get("ungraded") for r in rows) else None
+
+def shown(row,i,withheld):
     out=dict(row,turn=i)
     # The stored placeholder and entrance copy exist for the older release; here practice means a generated exercise.
     if row.get("practice_pending") or (row.get("why") or {}).get("kind")=="entrance": out["practice"]=None
-    if latest and row.get("mode")=="exam":
-        # Exam mode: the saved feedback stays in the row and is released when the next attempt is submitted.
+    if withheld:
+        # The diagnostic, and the latest exam-mode turn: the saved feedback stays in the row until it is released.
         out.update(withheld=True,feedback="",observations={},parser_error=None,diagnosis=None,gap=None,why=None,grader=None,condition=None,
             practice=None,practice_pending=None)
     return out
@@ -227,7 +233,7 @@ def hold(row):
     # Every saved row carries a three-part practice entry, which is what the release before the shared core reads from
     # its latest row: the next entrance task, or a placeholder until the chosen exercise has been generated.
     why=row["why"]
-    if why.get("kind")=="entrance":
+    if why.get("kind")=="entrance":       # nothing is chosen yet after the last diagnostic question
         title,prompt,indices=TASKS[int(why["detail"]["task_id"].split(":")[1])]
         row.update(practice=[title,prompt,[FACTORS[i] for i in indices]],practice_pending=False)
     else: row.update(practice=[PENDING,"",[]],practice_pending=True)
@@ -244,20 +250,21 @@ def snapshot():
         plan=plan_view(c,rows)
         hints=[r[0] for r in c.execute("SELECT body FROM hints WHERE turn=? ORDER BY created,rowid",(n,)).fetchall()]
     cur=current(rows)
+    stage=diagnostic_stage(rows)
     draft=json.loads(draft[0]) if draft else None
     # Exam practice: until the next attempt is submitted, nothing shown here is derived from the withheld turn.
     sealed=bool(rows) and rows[-1].get("mode")=="exam"
-    estimates=learner_model.estimate_all(before_turn(observations,n-1) if sealed else observations,now)
+    estimates=learner_model.estimate_all([] if stage else before_turn(observations,n-1) if sealed else observations,now)
     skills=posterior(estimates,now)
     due=sorted((v["review"]["due"],f) for f,v in skills.items() if v["review"]["due"])
     pick=selector.choose(g,estimates,now)
     return dict(turn=n,title=cur["title"],prompt=cur["prompt"],factors=cur["factors"],skills=skills,
-        history=[shown(r,i,i==n-1) for i,r in enumerate(rows)],
+        history=[shown(r,i,bool(stage) or sealed and i==n-1) for i,r in enumerate(rows)],diagnostic=stage,
         entrance=len(TASKS),entrance_done=cur["done"],kind=cur["kind"],task_id=cur["task_id"],skill_id=cur["skill_id"],practice_pending=cur["pending"],
         why=explain.why_question(cur["why"],g),
         recommended=dict(skill_id=pick["skill_id"],label=LABEL.get(pick["skill_id"]),kind=pick["kind"],reason=pick["reason"]),
         due=[dict(skill=f,due=t) for t,f in due if t<=now],next_due=next((dict(skill=f,due=t) for t,f in due if t>now),None),
-        modes=list(MODES),mode=(draft or {}).get("mode") or (rows[-1].get("mode") if rows else None) or "guided",
+        modes=list(MODES),mode="independent" if stage else (draft or {}).get("mode") or (rows[-1].get("mode") if rows and rows[-1].get("kind")!="entrance" else None) or "guided",
         draft=draft,hints=hints,plan=plan,now=now,sealed=sealed,calibrated=False,disclaimer=learner_model.DISCLAIMER)
 
 def save_draft(turn,**fields):
@@ -294,6 +301,61 @@ def grade(review,factors,plan,code,syntax,facts,required):
         obs[f]=o
     return obs,graders
 
+def assess(problem,factors,plan,code,skipped=False,drill=None,unread=False):
+    """Grade one answer: the fields a saved turn gets from its review. Raises one of FAILED when the model gives nothing usable."""
+    # The parser's verdict on syntax is fixed before the model is asked and is never overridden by it.
+    syntax,error,parser,facts=syntax_check(code)
+    if drill is not None and syntax["result"]=="success" and codecheck.shows_construct(drill.get("tag"),facts) is False:
+        # A drill is about one construct. Text that parses without it shows nothing about that construct, either way.
+        syntax=dict(result="unknown",quote="",reason="The Python parses, but the construct this drill is about is not in it.")
+    if skipped:
+        # Not knowing yet is not a wrong answer: nothing is graded and no estimate moves, but the planning agent is told.
+        obs={f:dict(result="unknown",quote="",reason="Skipped: not known yet.") for f in factors}
+        graders,feedback,error,parser=dict.fromkeys(obs,"deterministic"),"Skipped. Your study plan will cover this.",None,None
+    elif unread:
+        # The model could not grade this text. Only the parser's verdict is kept, and the rest is not counted.
+        obs={f:syntax if f==SYNTAX else dict(result="unknown",quote="",reason="This answer could not be graded.") for f in factors}
+        graders,feedback=dict.fromkeys(obs,"deterministic"),"This answer could not be graded automatically, so it is not counted for or against you."
+    else:
+        required={"py.recursion":"recursi" in problem.lower(),"py.object_state":"instance" in problem.lower() or "class" in problem.lower()}
+        for last in (False,True):
+            try:
+                review=model.thorough().complete("asia_assess",RUBRIC,dict(problem=problem,factors=factors,plan=plan,python=code,parser_error=error))
+                obs,graders=grade(review,factors,plan,code,syntax,facts,required)
+                feedback=review["feedback"]
+                if not isinstance(feedback,str) or not feedback.strip(): raise ValueError()
+                break
+            except (KeyError,ValueError,TypeError,AttributeError):      # a malformed review is asked for once more
+                if last: raise
+    gaps=[f for f in obs if obs[f]["result"]=="gap"]
+    gap=dict(factor=SYNTAX,skill_id=SKILL_ID[SYNTAX],syntax_tag=parser["tag"],line=parser["line"]) if parser and SYNTAX in obs else dict(factor=gaps[0],skill_id=SKILL_ID[gaps[0]]) if gaps else None
+    return dict(observations=obs,grader=graders,feedback=feedback,parser_error=error,gap=gap,grader_model=getattr(model,"model",None),rubric_version=RUBRIC_VERSION,
+        diagnosis=explain.diagnose({d:obs[f]["result"] for d,f in (("conceptual",ALGORITHM),("notation",SYNTAX)) if f in obs},"code"))
+
+def grade_diagnostic(ask=lambda call,*args:call(*args),save=lambda stage,progress:None):
+    """Grade the saved diagnostic answers in order, then choose what comes next. Each grade is saved, so a retry continues after it."""
+    db=core()
+    with db.connect() as c: rows=load(c)
+    for turn,row in enumerate(rows):
+        if not row.get("ungraded"): continue
+        save("grade","%d of %d"%(turn+1,len(rows)))
+        factors=[FACTORS[i] for i in TASKS[int(row["task_id"].split(":")[1])][2]]
+        answer=(row["problem"],factors,row["plan"],row["code"],row["skipped"])
+        try: marks=ask(assess,*answer)
+        except FAILED as e:
+            if isinstance(e,AIUnavailable) and not isinstance(e,AIUnusable): raise       # an outage: continue later from here
+            marks=assess(*answer,unread=True)       # one answer must not block the other nine
+        row.update(marks)
+        del row["ungraded"]
+        with db.transaction() as c:
+            record_turn(c,turn,row,row["task_id"])
+            c.execute("UPDATE turns SET body=? WHERE turn=?",(json.dumps(row),turn))
+    if rows and rows[-1].get("kind")=="entrance" and not rows[-1]["why"]:
+        with db.transaction() as c:
+            row=rows[-1]
+            row["why"]=decide(c,rows[:-1],row,dict(skill_id=IDS[PRIMARY[int(row["task_id"].split(":")[1])]],kind="entrance"),time.time(),len(rows)-1)
+            c.execute("UPDATE turns SET body=? WHERE turn=?",(json.dumps(row),len(rows)-1))
+
 def settle(decision,estimates,exclude=()):
     # The selector may find nothing to do; practice still needs a target, so keep the least certain skill in use.
     if decision["skill_id"]: return decision
@@ -325,14 +387,13 @@ def uncounted_run(rows,row,skill_id):
 def decide(c,rows,row,cur,now,turn):
     g=kgraph.graph(c,COURSE_ID)
     observations=ledger.observations(c,COURSE_ID)
-    done=cur["done"]+cur["task_id"].startswith("task:")
     if row.get("mode")=="exam":
         # Exam practice withholds this turn's result, so the next exercise may not depend on it either: it is chosen
         # from the evidence before this turn, never as a drill or recheck of it, and on a different skill.
         estimates=learner_model.estimate_all(before_turn(observations,turn),now)
         d=selector.choose(g,estimates,now,exclude=(cur["skill_id"],))
         d["detail"]=dict(d["detail"],sealed=True)
-        return entrance_why(done,d) if done<len(TASKS) else settle(d,estimates,(cur["skill_id"],))
+        return settle(d,estimates,(cur["skill_id"],))
     estimates=learner_model.estimate_all(observations,now)
     obs,gap=row["observations"],row.get("gap") or {}
     last=dict(skill_id=cur["skill_id"],condition=row["condition"],outcome=(obs.get(LABEL.get(cur["skill_id"])) or {}).get("result"),
@@ -350,7 +411,6 @@ def decide(c,rows,row,cur,now,turn):
         d["detail"]=dict(d["detail"],independent_check_not_repeated=True)
     if exclude:
         d=dict(d,detail=dict(d["detail"],set_aside=cur["skill_id"],uncounted_turns=run),reason=d["reason"]+" %s is set aside for one exercise: the last %d attempts on it could not be counted."%(LABEL[cur["skill_id"]],run) if run>=STUCK else d["reason"])
-    if done<len(TASKS): return entrance_why(done,d)       # the diagnostic runs through; what it found is acted on afterwards
     if d["kind"]=="independent_check" and rows:
         # The unaided recheck of a plan exercise that was answered with help still belongs to that step.
         asked=(rows[-1].get("why") or {}).get("detail") or {}
@@ -409,8 +469,6 @@ def build_plan():
     ai=model.thorough()
     with db.connect() as c:
         plan=stored_plan(c)
-        rows=load(c)[:plan["through"]]
-        estimates=learner_model.estimate_all([o for o in ledger.observations(c,COURSE_ID) if int(o.source_id)<plan["through"]],time.time())
     body={k:plan[k] for k in ("map","causes","plan","issues") if k in plan}
 
     def save(stage,progress=None,status="building"):
@@ -419,16 +477,20 @@ def build_plan():
 
     def ask(call,*args):
         for attempt in range(1,PLAN_TRIES+1):
-            try: return call(ai,*args)
+            try: return call(*args)
             except FAILED:
                 if attempt==PLAN_TRIES: raise
                 time.sleep(2*attempt)
 
+    grade_diagnostic(ask,save)
+    with db.connect() as c:
+        rows=load(c)[:plan["through"]]
+        estimates=learner_model.estimate_all([o for o in ledger.observations(c,COURSE_ID) if int(o.source_id)<plan["through"]],time.time())
     notes=[]
     for turn,row in enumerate(rows):
         save("read","%d of %d"%(turn+1,len(rows)))
         with db.connect() as c: kept=c.execute("SELECT body FROM plan_notes WHERE turn=?",(turn,)).fetchone()
-        note=json.loads(kept[0]) if kept else ask(python_plan.read,row)
+        note=json.loads(kept[0]) if kept else ask(python_plan.read,ai,row)
         if not kept:
             with db.transaction() as c: c.execute("INSERT INTO plan_notes VALUES (?,?)",(turn,json.dumps(note)))
         notes.append(dict(note,turn=turn,problem=row["problem"],condition=row.get("condition") or ("assisted" if row["assisted"] else "independent_unfamiliar"),
@@ -437,21 +499,21 @@ def build_plan():
         for f,v in posterior(estimates,time.time()).items()})
     if "map" not in body:
         save("map")
-        body["map"]=ask(python_plan.course_map,evidence)
+        body["map"]=ask(python_plan.course_map,ai,evidence)
     if "causes" not in body:
         save("causes")
-        body["causes"]=ask(python_plan.causes,evidence,body["map"])
+        body["causes"]=ask(python_plan.causes,ai,evidence,body["map"])
     known=(evidence,body["map"],body["causes"])
     if "plan" not in body:
         save("write")
-        body["plan"]=ask(python_plan.write,*known)
+        body["plan"]=ask(python_plan.write,ai,*known)
     if "issues" not in body:
         for n in range(1,python_plan.ROUNDS+1):
             save("check","round %d"%n)
-            issues=ask(python_plan.check,*known,body["plan"])
+            issues=ask(python_plan.check,ai,*known,body["plan"])
             if not issues: break
             save("check","round %d, making %d change%s"%(n,len(issues),"" if len(issues)==1 else "s"))
-            body["plan"]=ask(python_plan.write,*known,body["plan"],issues)
+            body["plan"]=ask(python_plan.write,ai,*known,body["plan"],issues)
         body["issues"]=issues           # what the last round changed. Kept for the record: it is written to the planner and may name an answer
     save("exercise",status="ready")     # from here the plan steers selection
     with db.transaction() as c:
@@ -474,9 +536,11 @@ def start_plan():
     key=str(DB)
     with core().transaction() as c:
         if key in _building: return
-        last,through=stored_plan(c),len(scope(load(c)))
+        rows=load(c)
+        if current(rows)["kind"]=="entrance": return       # the record was reset in the meantime
+        last,through=stored_plan(c),len(scope(rows))
         if last and last["status"]!="ready": c.execute("UPDATE plans SET status='building',error=NULL WHERE id=?",(last["id"],))
-        elif not last or last["through"]<through: c.execute("INSERT INTO plans(created,through,status,stage,body) VALUES (?,?,'building','read','{}')",(time.time(),through))
+        elif not last or last["through"]<through: c.execute("INSERT INTO plans(created,through,status,stage,body) VALUES (?,?,'building','grade','{}')",(time.time(),through))
         else: return
         _building.add(key)
     threading.Thread(target=run_plan,args=(key,),daemon=True).start()
@@ -545,7 +609,7 @@ def explanation():
         observations=ledger.observations(c,COURSE_ID)
         g=kgraph.graph(c,COURSE_ID)
     return explain.course_explanation(g,learner_model.estimate_all(observations,now),current(rows)["why"],
-        sealed=bool(rows) and rows[-1].get("mode")=="exam",baseline=predict_eval.report(observations),domain=registry.profile(db,COURSE_ID)["domain"])
+        sealed=bool(diagnostic_stage(rows)) or rows[-1].get("mode")=="exam",baseline=predict_eval.report(observations),domain=registry.profile(db,COURSE_ID)["domain"])
 
 @app.get("/graph")
 def graph():
@@ -573,6 +637,7 @@ def draft(d:Draft):
 def hint(h:Hint):
     s=snapshot()
     if h.turn!=s["turn"] or s["practice_pending"]: raise HTTPException(409,"This exercise has already been submitted. Reload to resume.")
+    if s["diagnostic"]: raise HTTPException(409,"There are no hints in the diagnostic. If you are stuck, choose that you don't know this yet.")
     if h.mode in NO_HINTS: raise HTTPException(409,"Hints are off when you work on your own or in exam practice. Choose guided practice or practice with hints to ask for one.")
     save_draft(h.turn,plan=h.plan,code=h.code,mode=h.mode)
     try:
@@ -586,6 +651,8 @@ def hint(h:Hint):
 
 @app.post("/practice")
 def practice():
+    with core().connect() as c: stage=diagnostic_stage(load(c))
+    if stage=="review": raise HTTPException(409,"Your diagnostic has not been reviewed yet. Continue building the plan first.")
     try: prepare()
     except FAILED as e:raise HTTPException(503,"The next exercise could not be prepared. Your attempt is saved. Retry.") from e
     return snapshot()
@@ -597,56 +664,52 @@ def answer(a:Answer):
     if s["practice_pending"]: raise HTTPException(409,"Your last attempt is saved and the next exercise is not ready. Prepare it first.")
     if a.skip and s["kind"]!="entrance": raise HTTPException(409,"Only diagnostic questions can be skipped.")
     if not a.skip and not (a.plan.strip() or a.code.strip()): raise HTTPException(422,"Enter a plan or some Python.")
-    save_draft(a.turn,plan=a.plan,code=a.code,assisted=a.assisted,mode=a.mode)
-    # The parser's verdict on syntax is fixed before the model is asked and is never overridden by it.
-    syntax,error,parser,facts=syntax_check(a.code)
-    if s["kind"]=="notation_drill" and syntax["result"]=="success" and codecheck.shows_construct((s["why"].get("detail") or {}).get("tag"),facts) is False:
-        # A drill is about one construct. Text that parses without it shows nothing about that construct, either way.
-        syntax=dict(result="unknown",quote="",reason="The Python parses, but the construct this drill is about is not in it.")
-    prompt=s["prompt"].lower()
-    required={"py.recursion":"recursi" in prompt,"py.object_state":"instance" in prompt or "class" in prompt}
-    context=dict(problem=s["prompt"],factors=s["factors"],plan=a.plan,python=a.code,parser_error=error)
-    try:
-        if a.skip:
-            # Not knowing yet is not a wrong answer: nothing is graded and no estimate moves, but the planning agent is told.
-            obs={f:dict(result="unknown",quote="",reason="Skipped: not known yet.") for f in s["factors"]}
-            graders,feedback,error,parser=dict.fromkeys(obs,"deterministic"),"Skipped. Your study plan will cover this.",None,None
-        else:
-            for last in (False,True):
-                try:
-                    review=model.thorough().complete("asia_assess",RUBRIC,context)
-                    obs,graders=grade(review,s["factors"],a.plan,a.code,syntax,facts,required)
-                    feedback=review["feedback"]
-                    break
-                except (KeyError,ValueError,TypeError,AttributeError):      # a malformed review is asked for once more
-                    if last: raise
-        if not isinstance(feedback,str) or not feedback.strip():raise ValueError()
-    except FAILED as e:raise HTTPException(503,"Review unavailable. Your answers are still in the editor. Retry.") from e
+    asked=s["diagnostic"]=="questions"
+    mode="independent" if asked else a.mode
+    save_draft(a.turn,plan=a.plan,code=a.code,assisted=a.assisted,mode=mode)
+    # A diagnostic answer is only saved. All of them are graded together, by the planning thread, after the last question.
+    marks=dict(ungraded=True,observations={},feedback="",parser_error=None)
+    if not asked:
+        try: marks=assess(s["prompt"],s["factors"],a.plan,a.code,drill=(s["why"].get("detail") or {}) if s["kind"]=="notation_drill" else None)
+        except FAILED as e:raise HTTPException(503,"Review unavailable. Your answers are still in the editor. Retry.") from e
     now=time.time()
-    gaps=[f for f in obs if obs[f]["result"]=="gap"]
-    gap=dict(factor=SYNTAX,skill_id=SKILL_ID[SYNTAX],syntax_tag=parser["tag"],line=parser["line"]) if parser and SYNTAX in obs else dict(factor=gaps[0],skill_id=SKILL_ID[gaps[0]]) if gaps else None
     same=lambda x,y:bool(x.split()) and x.split()==y.split()
     try:
         with core().transaction() as c:
-            if c.execute("SELECT 1 FROM turns WHERE turn=?",(a.turn,)).fetchone(): raise sqlite3.IntegrityError()
-            hinted=c.execute("SELECT 1 FROM hints WHERE turn=?",(a.turn,)).fetchone() is not None
             rows=load(c)
+            # Submitted twice, or the record was reset while this answer was being graded.
+            if len(rows)!=a.turn or rows and rows[-1].get("created")!=s["history"][-1].get("created"): raise sqlite3.IntegrityError()
+            hinted=c.execute("SELECT 1 FROM hints WHERE turn=?",(a.turn,)).fetchone() is not None
             repeat=any(same(r.get("problem") or "",s["prompt"]) or same(r.get("code") or "",a.code) for r in rows)
-            condition="homework" if a.mode=="homework" else "assisted" if a.assisted or hinted else "independent_repeat" if repeat else "independent_unfamiliar"
-            row=dict(problem=s["prompt"],plan=a.plan,code=a.code,assisted=a.assisted or hinted,observations=obs,feedback=feedback,parser_error=error,
-                created=now,task_id=s["task_id"],kind=s["kind"],mode=a.mode,condition=condition,hinted=hinted,grader=graders,
-                grader_model=getattr(model,"model",None),rubric_version=RUBRIC_VERSION,
-                diagnosis=explain.diagnose({d:obs[f]["result"] for d,f in (("conceptual",ALGORITHM),("notation",SYNTAX)) if f in obs},"code"),
-                gap=gap,skipped=a.skip,practice=None)
-            # The turn and its ledger observations commit together, before any exercise is generated.
-            record_turn(c,a.turn,row,s["task_id"])
-            row["why"]=decide(c,rows,row,dict(skill_id=s["skill_id"],kind=s["kind"],task_id=s["task_id"],done=s["entrance_done"]),now,a.turn)
+            condition="homework" if mode=="homework" else "assisted" if a.assisted or hinted else "independent_repeat" if repeat else "independent_unfamiliar"
+            row=dict(problem=s["prompt"],plan=a.plan,code=a.code,assisted=a.assisted or hinted,created=now,task_id=s["task_id"],kind=s["kind"],mode=mode,
+                condition=condition,hinted=hinted,skipped=a.skip,practice=None,**marks)
+            if asked:
+                done=s["entrance_done"]+1
+                row["why"]=entrance_why(done) if done<len(TASKS) else {}
+            else:
+                # The turn and its ledger observations commit together, before any exercise is generated.
+                record_turn(c,a.turn,row,s["task_id"])
+                row["why"]=decide(c,rows,row,dict(skill_id=s["skill_id"],kind=s["kind"]),now,a.turn)
             hold(row)
             c.execute("INSERT INTO turns VALUES (?,?)",(a.turn,json.dumps(row)))
     except sqlite3.IntegrityError:raise HTTPException(409,"Already saved. Reload to resume.")
-    if s["kind"]=="entrance" and row["why"]["kind"]!="entrance": start_plan()      # the diagnostic is finished
-    else: try_prepare()
+    if not asked: try_prepare()
+    elif not row["why"]: start_plan()      # that was the last question
     return snapshot()
+
+@app.post("/reset")
+def reset(r:Reset):
+    """Start over from question 1. The caller names how many answers it expects to erase; the old file is copied beside the database first."""
+    db=core()
+    with db.transaction() as c:
+        n=len(load(c))
+        if n!=r.turns: raise HTTPException(409,"Saved answers: %d, not %d. Nothing was erased."%(n,r.turns))
+        if str(DB) in _building: raise HTTPException(409,"The study plan is being built. Nothing was erased.")
+        copy=DB.with_name("%s-before-reset-%d%s"%(DB.stem,time.time(),DB.suffix))
+        with closing(sqlite3.connect(DB)) as old,closing(sqlite3.connect(copy)) as new: old.backup(new)
+        for table in ("turns","drafts","hints","plans","plan_notes","lm_events","lm_observations"): c.execute("DELETE FROM "+table)
+    return dict(erased=n,copy=copy.name)
 
 if __name__=="__main__":
     import uvicorn
