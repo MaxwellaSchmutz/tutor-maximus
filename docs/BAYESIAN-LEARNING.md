@@ -47,6 +47,22 @@ A counted observation is "delayed" when an earlier counted success exists and it
 - Delayed success before the due date: schedule unchanged.
 - Counted gap after a success: interval halved (minimum 1), due in 1 day.
 
+## Teach or test (`tutor/pacing.py`)
+
+The estimate above weighs old and new answers alike, so it cannot follow someone who is learning. The choice between a lesson and another exercise uses the same update with older answers discounted: before each counted answer, a and b keep 0.8 of what they had above 1. Let p be the chance that the present success rate is above 0.5.
+
+| Counted answers | p | Next |
+|---|---|---|
+| gap | 0.25 | teach |
+| success, gap | 0.45 | recheck |
+| three successes, gap | 0.68 | recheck |
+| success, gap, gap | 0.27 | teach |
+| gap, gap, success | 0.41 | practise |
+
+The rule: latest counted answer a gap and p < 0.4 means teach. This value is never shown, stored or used for readiness. The constants are judgements, not fitted.
+
+Learners can also say how sure they are. That chooses the kind of lesson (a sure gap is set against the correct idea) and, after 20 answers, is shown beside the results. It never changes an estimate.
+
 ## Readiness (`readiness-1`, advisory)
 
 `ready_to_advance` needs all of: two counted successes; in two task families; latest counted outcome a success; not `inconsistent`; no dimension whose latest counted outcome is a gap. `retained` also needs the latest delayed outcome to be a success.
@@ -61,7 +77,7 @@ A counted observation is "delayed" when an earlier counted success exists and it
 
 ## Not adopted
 
-- **BKT**: four parameters per skill cannot be identified from one learner and a few observations.
+- **BKT**: four parameters per skill cannot be identified from one learner and a few observations. A version with fixed values is scored beside the others in `predict_eval.py` and decides nothing.
 - **IRT**: each generated task is answered once by one person, so difficulty cannot be estimated. Outcomes are tallied by level instead.
 - **A fitted forgetting curve**: no recall-at-lag data exists to fit a half-life.
 

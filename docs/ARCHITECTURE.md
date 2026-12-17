@@ -70,7 +70,9 @@ Answer keys, learner work and set-aside material are never read by the builder. 
 | Route | Does |
 |---|---|
 | `GET /state` | current exercise, estimates, draft. Never calls the model; it is the health check. |
-| `POST /answer` | diagnostic: saves the answer ungraded. Practice: grades and saves a turn with its ledger rows, then generates the next exercise |
+| `POST /answer` | diagnostic: saves the answer ungraded. Practice: grades and saves a turn with its ledger rows; the next exercise is written in the background |
+| `POST /lesson` | moves the open lesson on: `predict`, `check`, `close`, or `skip` |
+| `POST /revise`, `GET /solution` | another version of a judged answer, never counted; the worked solution, only after the exercise was answered |
 | `POST /draft`, `/hint`, `/practice` | save a draft; one hint (marks the turn assisted); regenerate a pending exercise |
 | `GET /plan`, `POST /plan` | the planning stages and the plan; start, resume or update it |
 | `POST /reset` | `{turns: n}` erases the learner's record if exactly n answers are saved, after copying the database file beside it |
@@ -80,6 +82,15 @@ Answer keys, learner work and set-aside material are never read by the builder. 
 Learner code is parsed with `ast` and never executed. The parser decides the syntax factor. `codecheck.veto` can lower a claimed success when the tree lacks the construct (no self-call for recursion, no loop for iteration) and can never raise one. Modes: guided, hints, independent, homework, exam. Exam mode withholds feedback, and everything derived from it, until the next submission.
 
 The diagnostic is ten fixed questions in a row; a question can be skipped, which moves no estimate. Each answer is saved at once, then graded and read in the background while the next is written; the server returns no grade, estimate, hint or explanation until all ten are graded. After the last one a background thread runs the planning agent (`tutor/python_plan.py`), with the model's reasoning on: finish grading and reading the answers (up to ten at once), map the 12 course units, find causes, write the plan, check it (up to three rounds), prepare the first exercise. Every stage is saved in `marks`, `plan_notes` and `plans`, so a failure or restart continues where it stopped. Quotes must be the learner's own text, and a unit with no supporting answer is `untested`.
+
+After the plan, each answer leads to one of these (`pacing.py` decides, `teach.py` writes):
+
+1. **Teach** when the latest counted answer is a gap and recent answers make success unlikely, or when the learner says they do not know. Predict, explanation with a traced example, fill in the blanks, then an exercise alone. One lesson per gap, each with a different approach.
+2. **Recheck** when a gap follows several successes: it may be a slip.
+3. **Change course** after three counted gaps in a row on a skill: go to a weak prerequisite, or leave the skill for one exercise.
+4. **Practise** otherwise.
+
+Lessons, hints and revisions never count. Only the unaided exercise does. Each exercise is written with a solution, checked by a second call and rewritten once if it fails; the grader is given the solution. A lesson that fails its check twice is not shown. `lessons`, `prepared` and `revisions` hold these beside the turns, whose format is unchanged.
 
 The plan orders practice only. Syntax drills, unaided rechecks and due reviews still come first. A step is finished by two counted successes on exercises set for it.
 

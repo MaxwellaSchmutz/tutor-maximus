@@ -1,82 +1,226 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Asia · Python practice</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#f7f6f0;color:#23352e;font:16px/1.55 Inter,system-ui,sans-serif}main{max-width:940px;margin:auto;padding:32px 20px}h1{font:38px Georgia,serif;margin:0}h2{font-size:20px}h3{font-size:16px;margin:14px 0 4px}section,main>details{background:white;padding:18px 22px;margin:16px 0;border:1px solid #d6ded4;border-radius:12px}label{display:block;font-weight:600;margin-top:12px}textarea{display:block;width:100%;padding:12px;min-height:100px;border:1px solid #a9b7aa;border-radius:7px;font:15px/1.5 monospace}select{padding:8px;border:1px solid #a9b7aa;border-radius:7px;font:inherit;background:white}button{padding:12px 20px;border:0;border-radius:7px;background:#285540;color:white;font-weight:600;cursor:pointer;margin:14px 8px 0 0}button.quiet{background:white;color:#285540;border:1px solid #285540}button:disabled{opacity:.6;cursor:default}pre,#prompt,#feedback,#hints p{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}small,.muted{color:#47594e}#status{display:block}#hints p{background:#f1f5ee;padding:8px 12px;border-radius:7px}#why{margin-top:12px}
-#ide{margin-top:6px;border-radius:9px;overflow:hidden;background:#282c34;border:1px solid #181a1f}
-#ide .bar{display:flex;align-items:center;gap:16px;background:#21252b;color:#abb2bf;font:13px/1.4 system-ui,sans-serif}
-#ide .tab{background:#282c34;color:#e6e8ec;padding:9px 16px;border-top:2px solid #61afef}
-#ide .bar button{margin:0 8px 0 auto;padding:5px 12px;background:#3a404b;color:#e6e8ec;font:inherit}
-#ide .foot{padding:5px 12px}#ide .foot :first-child{margin-right:auto}
-#ide textarea{border:0;border-radius:0;background:#282c34;color:#e6e8ec;min-height:380px}
-#ide .cm-editor{height:380px;resize:vertical;overflow:hidden}
-.cm-editor{font-size:14px}.cm-editor .cm-scroller{font-family:"Cascadia Code","JetBrains Mono",Consolas,Menlo,monospace;line-height:1.55;font-variant-ligatures:none}
-#history .cm-editor{border-radius:7px;overflow:hidden}
-[hidden]{display:none!important}dialog{max-width:520px;padding:26px 30px;border:0;border-radius:14px;color:inherit}dialog::backdrop{background:#23352ecc}dialog h2{font:28px Georgia,serif;margin:0}
-progress{width:100%;height:8px;accent-color:#285540}
-.spin,.busy::before{display:inline-block;width:18px;height:18px;border:3px solid #cfd9cd;border-top-color:#285540;border-radius:50%;animation:turn 1s linear infinite}
-.busy::before{content:"";width:12px;height:12px;border-width:2px;margin-right:8px;vertical-align:-1px}@keyframes turn{to{transform:rotate(1turn)}}
-@media(prefers-reduced-motion:reduce){.spin,.busy::before{animation-duration:6s}}
-#stages{list-style:none;padding:0;margin:16px 0}#stages li{display:flex;align-items:center;gap:12px;padding:8px 0;color:#47594e}#stages li.active{color:#23352e;font-weight:600}
-#stages .mark{flex:none;width:18px;height:18px;border:2px solid #a9b7aa;border-radius:50%;font:700 12px/14px system-ui;text-align:center}
-#stages .done .mark{background:#285540;border-color:#285540;color:white}#stages .failed .mark{background:#a3372b;border-color:#a3372b;color:white}#stages small{margin-left:auto;font-weight:400}
-#plansteps details{border-top:1px solid #d6ded4;padding:10px 0}#plansteps summary{font-weight:600}
-.unit{display:flex;gap:12px;align-items:baseline;padding:8px 0;border-top:1px solid #d6ded4}.unit div{flex:1}.unit p{margin:2px 0 0}
-.tag{flex:none;width:84px;text-align:center;border-radius:20px;font-size:13px;padding:2px 0;background:#e6e9e4}.tag.solid{background:#d5ead9}.tag.shaky{background:#f7e8bf}.tag.gap{background:#f4d5cf}</style>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#15191b"><title>Asia · Python practice</title>
+<style>
+:root{color-scheme:dark;
+ --bg:#15191b;--surface:#1b2023;--raised:#22282b;--hover:#293033;--well:#101416;--line:#2c3437;--edge:#66736f;
+ --text:#d9dedb;--soft:#b4bdb9;--muted:#95a09b;--accent:#8fb8a6;--accent-hover:#a5cbb9;--accent-ink:#10201a;--focus:#a9cfe0;
+ --ok:#93c29a;--ok-bg:#1d2b22;--warn:#d9b878;--warn-bg:#2d2719;--bad:#dd9a8c;--bad-bg:#2f211e;--info-bg:#1c2831}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{background:var(--bg)}body{margin:0;color:var(--text);font:16px/1.55 Inter,system-ui,sans-serif}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+header{display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;max-width:1320px;margin:auto;padding:20px 24px 12px}
+h1{font-size:20px;font-weight:600;margin:0}h2{font-size:21px;font-weight:600;margin:0 0 10px}h3{font-size:16px;font-weight:600;margin:22px 0 6px}
+#phase{color:var(--muted);margin:0;flex:1 1 240px;max-width:none}
+main{max-width:1320px;margin:auto;padding:8px 24px 64px}.narrow{max-width:800px;margin:auto}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px 26px;margin:0 0 18px}
+p,li{max-width:68ch}.prose,.prose p{font-size:17px;line-height:1.65}.prose p.small{font-size:14px;line-height:1.5}.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+label,.label{display:block;font-weight:600;margin:16px 0 6px}small,.small{font-size:14px;color:var(--muted)}.muted{color:var(--muted)}
+textarea,select{width:100%;padding:11px 13px;background:var(--well);color:var(--text);border:1px solid var(--edge);border-radius:8px;font:inherit}
+textarea{display:block;min-height:92px;resize:vertical}select{width:auto;max-width:100%}
+button{min-height:42px;padding:9px 18px;border:1px solid transparent;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-family:inherit;font-size:15px;font-weight:600;cursor:pointer}
+button:hover{background:var(--accent-hover)}button.quiet{background:transparent;color:var(--text);border-color:var(--edge);font-weight:500}button.quiet:hover{background:var(--hover);border-color:var(--accent)}
+button:disabled,button.quiet:disabled{cursor:default;background:var(--raised);color:var(--muted);border-color:var(--line)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px}
+summary{cursor:pointer;color:var(--soft)}pre,code{font-family:"Cascadia Code","JetBrains Mono",Consolas,Menlo,monospace;font-size:14.5px;font-variant-ligatures:none}
+code{background:var(--raised);padding:1px 5px;border-radius:4px}pre{background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}pre code{background:none;padding:0}
+progress{display:block;width:100%;height:6px;margin:0 0 20px;border:0;border-radius:3px;background:var(--raised);appearance:none}progress::-webkit-progress-bar{background:var(--raised);border-radius:3px}progress::-webkit-progress-value{background:var(--accent);border-radius:3px}progress::-moz-progress-bar{background:var(--accent)}
+.ide{border-radius:9px;overflow:hidden;border:1px solid var(--edge);background:var(--well)}.ide:focus-within{border-color:var(--focus)}
+.ide .bar{display:flex;align-items:center;gap:16px;padding:5px 12px;background:var(--raised);color:var(--muted);font-size:13px}.ide .bar>:first-child{margin-right:auto}
+.ide .bar button{min-height:30px;padding:3px 12px;font-size:13px}.ide textarea{border:0;border-radius:0;min-height:300px;font-family:Consolas,Menlo,monospace}
+.ide .cm-editor{height:400px;resize:vertical;overflow:hidden}.ide.short .cm-editor{height:210px}
+.cm-editor{font-size:14.5px;background:var(--well)!important}.cm-editor .cm-gutters{background:var(--well)!important}.cm-editor.cm-focused{outline:none!important}
+.cm-editor .cm-scroller{font-family:"Cascadia Code","JetBrains Mono",Consolas,Menlo,monospace;line-height:1.6;font-variant-ligatures:none}.code .cm-editor{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#work{display:grid;grid-template-columns:minmax(0,1fr);gap:0 24px}@media(min-width:1100px){#work.two{grid-template-columns:minmax(0,38fr) minmax(0,62fr);align-items:start}#work.two #ask{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}}#work:not(.two){max-width:800px;margin:auto}
+#hints p{background:var(--info-bg);padding:10px 14px;border-radius:8px;margin:10px 0}
+fieldset{border:0;padding:0;margin:18px 0 0}legend{font-weight:600;padding:0;margin-bottom:8px}.choice{display:inline-flex;margin:0 6px 6px 0;font-weight:400;position:relative}.choice input{position:absolute;opacity:0}.choice span{padding:7px 14px;border:1px solid var(--edge);border-radius:20px;cursor:pointer;font-size:15px}.choice span:hover{border-color:var(--accent)}.choice input:checked+span{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}.choice input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
+.check{display:flex;gap:10px;align-items:center;font-weight:400;margin-top:16px}.check input{width:18px;height:18px;accent-color:var(--accent)}
+.mark{display:flex;gap:12px;padding:12px 0;border-top:1px solid var(--line)}.mark>div{flex:1;min-width:0}.mark p{margin:2px 0}
+.tag{flex:none;width:92px;height:26px;text-align:center;border-radius:20px;font-size:13px;line-height:26px;background:var(--raised);color:var(--soft)}
+.tag.success,.tag.solid{background:var(--ok-bg);color:var(--ok)}.tag.gap{background:var(--bad-bg);color:var(--bad)}.tag.shaky{background:var(--warn-bg);color:var(--warn)}
+.steps{display:flex;gap:8px;list-style:none;padding:0;margin:0 0 18px;font-size:14px;color:var(--muted)}.steps li{flex:1;border-top:3px solid var(--line);padding-top:6px}.steps li.on{border-color:var(--accent);color:var(--text)}
+.spin,.busy::before{display:inline-block;width:18px;height:18px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:turn 1.1s linear infinite}.busy::before{content:"";width:13px;height:13px;margin-right:8px;vertical-align:-2px}@keyframes turn{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.spin,.busy::before{animation-duration:6s}}
+#stages{list-style:none;padding:0;margin:16px 0}#stages li{display:flex;align-items:center;gap:12px;padding:8px 0;color:var(--muted)}#stages li.active{color:var(--text);font-weight:600}#stages small{margin-left:auto;font-weight:400}
+#stages .dot{flex:none;width:18px;height:18px;border:2px solid var(--edge);border-radius:50%;font:700 12px/14px system-ui;text-align:center}#stages .done .dot{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}#stages .failed .dot{border-color:var(--bad);color:var(--bad)}
+.skill{border-top:1px solid var(--line);padding:12px 0}.dots{display:flex;gap:5px;align-items:center;min-height:14px;flex-wrap:wrap;margin-top:7px}.dots i{width:11px;height:11px;border-radius:50%;border:2px solid var(--accent)}.dots .s{background:var(--accent)}.dots .n{width:5px;height:5px;border:0;background:var(--muted)}
+.range{position:relative;height:8px;border-radius:4px;background:var(--raised);margin:9px 0 5px;max-width:420px}.range b{position:absolute;top:0;bottom:0;background:var(--edge);border-radius:4px}.range u{position:absolute;top:-3px;width:2px;height:14px;background:var(--text)}
+.plan details{border-top:1px solid var(--line);padding:11px 0}.plan summary{color:var(--text);font-weight:600}
+dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:inherit}dialog::backdrop{background:#080b0cb3}
+#drawer{margin:0 0 0 auto;width:min(620px,100vw);max-width:100vw;height:100vh;max-height:100vh;border-radius:0;border-width:0 0 0 1px;padding:0 28px 40px}#drawer>.top{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;padding:18px 0 12px;background:var(--surface);border-bottom:1px solid var(--line);margin-bottom:18px}#drawer>.top form{margin-left:auto}.tab[aria-selected=true]{background:var(--raised);border-color:var(--accent)}
+@media(max-width:600px){main,header{padding-left:14px;padding-right:14px}.card{padding:18px 16px}#drawer{padding:0 16px 32px}#drawer>.top{flex-wrap:wrap}.tag{width:78px}.steps{font-size:13px}}
+</style>
 <dialog id="intro" aria-labelledby="introtitle"><h2 id="introtitle">First, a 10-question diagnostic</h2><p>It finds out what you already know, so the tutor can build a study plan for you.</p><ul><li>Write your idea, some Python, or both. Notes are fine; work on your own.</li><li>Not sure? Choose “I don’t know this yet”. That helps too.</li><li>You get no feedback until all 10 are done.</li><li>Every answer is saved. You can stop and come back.</li></ul><form method="dialog"><button autofocus>Start question 1</button></form></dialog>
-<main><h1>Asia’s Python practice</h1><p id="phase"></p><progress id="bar" aria-label="Diagnostic progress" hidden></progress><section id="planning" hidden><h2>Building your study plan</h2><p>The planning agent is going through everything you submitted. It takes its time, usually 10 to 30 minutes. You can close this page; your place is saved.</p><ol id="stages"></ol><p id="stagenow" role="status" class="muted"></p><button id="retry" type="button" hidden>Continue building the plan</button></section><section id="exercise"><h2 id="topic"></h2><p id="prompt"></p><details id="why"><summary>Why this exercise?</summary><div id="whybody"></div></details><form id="attempt"><div id="modebox"><label for="mode">How are you working?</label><select id="mode"><option value="guided">Guided practice</option><option value="hints">Practice with hints</option><option value="independent">On my own, no hints</option><option value="homework">Homework help (never counted)</option><option value="exam">Exam practice (feedback after the next attempt)</option></select></div><label for="plan">Your idea in pseudocode</label><textarea id="plan"></textarea><label for="code">Your Python attempt</label><div id="ide"><div class="bar"><span class="tab">attempt.py</span><button id="format" type="button" title="Shift+Alt+F">Format</button></div><textarea id="code" spellcheck="false"></textarea><div class="bar foot"><span id="formatted" role="status"></span><span id="cursor"></span><span>Spaces: 4</span><span>Python</span></div></div><div id="hints"></div><label><input id="help" type="checkbox"> <span id="helptext"></span></label><button id="send">Review my attempt</button><button id="hint" type="button" class="quiet">Give me a hint</button><button id="skip" type="button" class="quiet">I don’t know this yet</button><span role="status" id="status"></span></form><button id="prepare" type="button" hidden>Prepare my next exercise</button></section><section id="last" hidden><h2>Latest feedback</h2><div id="feedback"></div></section><details id="plancard" open hidden><summary>Your study plan</summary><p id="plansummary"></p><div id="plansteps"></div><button id="replan" type="button" class="quiet"></button><h3>Where you are in the course</h3><div id="units"></div><div id="causes"></div></details><details id="skillcard"><summary>Skill estimates</summary><div id="skills"></div></details><details id="pastcard"><summary>Past attempts</summary><div id="history"></div></details></main>
+<dialog id="drawer" aria-label="Your plan, progress and past answers"><div class="top"><button class="quiet tab" data-tab="plancard">Plan</button><button class="quiet tab" data-tab="skillcard">Progress</button><button class="quiet tab" data-tab="pastcard">Past answers</button><form method="dialog"><button class="quiet">Close</button></form></div>
+<div id="plancard" class="plan"></div><div id="skillcard"></div><div id="pastcard"></div></dialog>
+<header><h1>Asia’s Python practice</h1><p id="phase" role="status"></p><div id="nav" hidden><button class="quiet" data-open="plancard">Plan</button> <button class="quiet" data-open="skillcard">Progress</button> <button class="quiet" data-open="pastcard">Past answers</button></div></header>
+<main><progress id="bar" aria-label="Diagnostic progress" hidden></progress>
+
+<section id="planning" class="card narrow" hidden><h2>Building your study plan</h2><p>The planning agent is going through everything you submitted. It takes its time, usually 10 to 30 minutes. You can close this page; your place is saved.</p><ol id="stages"></ol><p id="stagenow" role="status" class="muted"></p><div class="row"><button id="retry" type="button" hidden>Continue building the plan</button><button id="noplan" type="button" class="quiet" hidden>Practise without a plan for now</button></div></section>
+
+<section id="overview" class="narrow" hidden><div class="card"><h2>Your study plan is ready</h2><p>Start when you like, or read the feedback on your answers first. Both stay under the buttons at the top.</p><div class="row" style="margin-bottom:18px"><button id="begin" type="button">Start</button><button class="quiet" type="button" data-open="pastcard">See feedback on your 10 answers</button></div><div id="overplan" class="plan"></div></div></section>
+
+<section id="review" class="narrow" hidden><div class="card"><h2 id="verdict"></h2><div id="feedback"></div>
+<div class="row"><button id="next" type="button">Next</button><button id="prepare" type="button" hidden>Prepare my next exercise</button><button id="fix" type="button" class="quiet">Fix my answer</button><button id="solve" type="button" class="quiet">Show a worked solution</button></div><p id="nextnote" role="status" class="small"></p><p id="solvenote" role="status" class="small"></p><div id="solution" class="code"></div></div>
+<form id="fixform" class="card" hidden><h2>Fix it</h2><p class="muted">Change your answer and have it looked at again. This is for learning; it does not count either way.</p><label for="fixplan">Your idea</label><textarea id="fixplan"></textarea><label for="fixcode">Your Python</label><div class="ide short"><textarea id="fixcode" spellcheck="false"></textarea></div><div class="row"><button>Check this version</button><span id="fixstatus" role="status"></span></div></form><div id="versions"></div></section>
+
+<section id="lesson" class="narrow" hidden><ol class="steps"><li>Predict</li><li>See how it works</li><li>Fill in the blanks</li><li>Try one alone</li></ol><div class="card prose"><h2 id="lessontitle"></h2><div id="lessonbody"></div></div>
+<form id="predict" class="card"><h2>What do you think?</h2><p id="question" class="prose wrap"></p><textarea id="guess" aria-labelledby="question" placeholder="Your best guess and why. A wrong guess still helps you remember the answer."></textarea><div class="row"><button>See how it works</button></div></form>
+<form id="fill" class="card" hidden><h2>Fill in the blanks</h2><p id="filltask" class="prose wrap"></p><div class="ide short"><textarea id="fillcode" aria-label="The code to complete" spellcheck="false"></textarea></div><div id="tries"></div><div class="row"><button>Check it</button></div></form>
+<div class="row"><button id="closelesson" type="button" hidden>Try one on your own</button><button id="skiplesson" type="button" class="quiet">Skip the lesson</button><span id="lessonstatus" role="status"></span></div></section>
+
+<section id="exercise" hidden><div id="work"><div id="ask"><div class="card"><h2 id="topic"></h2><div id="prompt" class="prose"></div><details id="why"><summary>Why this exercise?</summary><div id="whybody" class="small"></div></details><div id="hints"></div></div></div>
+<form id="attempt" class="card"><div id="modebox"><label for="mode" style="margin-top:0">How are you working?</label><select id="mode"><option value="guided">Guided practice: hints available</option><option value="hints">Practice with short hints</option><option value="independent">On my own, no hints</option><option value="homework">Homework help (never counted)</option><option value="exam">Exam practice (feedback after the next attempt)</option></select></div>
+<label for="plan">Your idea in pseudocode</label><textarea id="plan"></textarea><label for="code">Your Python attempt</label><div class="ide"><div class="bar"><span>attempt.py</span><button id="format" type="button" class="quiet" title="Shift+Alt+F">Format</button></div><textarea id="code" spellcheck="false"></textarea><div class="bar"><span id="formatted" role="status"></span><span id="cursor"></span><span>Esc, then Tab, leaves the editor</span></div></div>
+<fieldset id="sure"><legend>How sure are you? <span class="small">(optional)</span></legend><label class="choice"><input type="radio" name="sure" value="guessing"><span>Guessing</span></label><label class="choice"><input type="radio" name="sure" value="unsure"><span>Unsure</span></label><label class="choice"><input type="radio" name="sure" value="fairly"><span>Fairly sure</span></label><label class="choice"><input type="radio" name="sure" value="certain"><span>Certain</span></label></fieldset>
+<label class="check"><input id="help" type="checkbox"> <span id="helptext"></span></label>
+<div class="row"><button id="send" title="Ctrl+Enter">Review my attempt</button><button id="hint" type="button" class="quiet">Give me a hint</button><button id="skip" type="button" class="quiet">I don’t know this yet</button></div><p role="status" id="status"></p></form></div></section></main>
 <script src="editor.js"></script>
 <script>
-const el=id=>document.getElementById(id);let state,timer,poll;
-// Without the editor script the plain textarea still works.
-const ide=window.Editor&&Editor.attach(el('code'),{label:'Your Python attempt',onCursor:(l,c)=>el('cursor').textContent='Ln '+l+', Col '+c,onFormat:tidy});
-function formatNote(text){el('formatted').textContent=state&&state.diagnostic?'':text}
-async function tidy(asked){let code=el('code').value;if(!code.trim())return;try{let r=await send('format',{code});if(el('code').value!==code)return;if(r.code===null){if(asked)formatNote('Cannot format this yet');return}if(ide)ide.replace(r.code);else el('code').value=r.code;formatNote('Formatted')}catch(e){if(asked)formatNote('Formatting is unavailable')}}
-el('format').onclick=()=>tidy(true);
-document.querySelector('label[for=code]').onclick=()=>{if(ide)ide.focus()};
+const el=id=>document.getElementById(id);
+let state,timer,poll;
+
+// --- small helpers
 function line(parent,text,tag='p',cls){const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;parent.append(node);return node}
-function draftKey(){return 'asia-turn-'+state.turn+'-'+(state.history.at(-1)?.created||0)}
-function fields(){return {turn:state.turn,plan:el('plan').value,code:el('code').value,assisted:el('help').checked,mode:el('mode').value}}
-function day(t){return new Date(t*1000).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}
-function hintsShown(list){let box=el('hints');box.replaceChildren();for(let h of list)line(box,'Hint: '+h);if(list.length){el('help').checked=true;el('help').disabled=true;line(box,'A hint was given, so this attempt is recorded as assisted and does not count as independent evidence.','small')}else el('help').disabled=false}
-function modeChanged(){el('hint').hidden=state.practice_pending||!!state.diagnostic||['independent','exam'].includes(el('mode').value)}
-function attempt(parent,r){if(r.withheld){line(parent,'Exam practice: feedback on this attempt is shown after you submit the next one.');return}line(parent,r.feedback);if(r.skipped)return;for(let d of r.diagnosis||[])if(d.code!=='none')line(parent,d.text,'p','muted');for(let [f,o] of Object.entries(r.observations))line(parent,f+' — '+o.result+': '+o.reason);if(!r.skipped&&r.condition&&r.condition!=='independent_unfamiliar')line(parent,'Not counted as independent evidence ('+r.condition.replace('_',' ')+').','small')}
-const STATUS={solid:'solid so far',shaky:'shaky',gap:'gap',untested:'not tested'};
+// Text from the tutor: `code` and fenced code become code, everything else stays text.
+function rich(parent,text,tag='p'){for(const part of String(text||'').split(/(```[\s\S]*?```)/)){if(part.startsWith('```')){line(line(parent,'','pre'),part.slice(3,-3).replace(/^(python)?\n/,'').trimEnd(),'code');continue}
+ for(const para of part.split(/\n{2,}/)){if(!para.trim())continue;const box=line(parent,'',tag,'wrap');for(const bit of para.trim().split(/(`[^`\n]+`)/))if(bit.startsWith('`')&&bit.length>2)line(box,bit.slice(1,-1),'code');else box.append(bit)}}}
 function fact(parent,name,text){let p=line(parent,' '+text);let b=document.createElement('b');b.textContent=name+':';p.prepend(b)}
-function layout(){let s=state,asking=s.diagnostic==='questions',waiting=s.diagnostic==='review'||s.practice_pending&&s.history.at(-1)?.kind==='entrance'&&['building','stopped'].includes(s.plan.status),quiet=asking||waiting;
-el('exercise').hidden=waiting;for(let id of ['skillcard','pastcard'])el(id).hidden=quiet;if(quiet)for(let id of ['last','plancard'])el(id).hidden=true;
-for(let id of ['why','modebox'])el(id).hidden=asking;for(let id of ['skip','bar'])el(id).hidden=!asking;el('bar').max=s.entrance;el('bar').value=s.entrance_done;
-el('helptext').textContent=asking?'I had help with this one':'I used a hint or followed a worked answer';el('send').textContent=!asking?'Review my attempt':s.entrance_done+1<s.entrance?'Save and go to the next question':'Save and finish the diagnostic';
-el('phase').textContent=waiting?'Diagnostic finished. Your answers are saved.':s.practice_pending?'Your attempt is saved. The next exercise could not be prepared yet.':asking?'Diagnostic · question '+(s.entrance_done+1)+' of '+s.entrance:'Open-note adaptive practice'}
-function planning(p){clearTimeout(poll);let busy=p.status==='building',box=el('stages');state.plan=p;el('planning').hidden=state.diagnostic!=='review'&&!['building','stopped','failed'].includes(p.status);layout();el('retry').hidden=p.status!=='failed';box.replaceChildren();
-for(let s of p.stages){let li=line(box,'','li',s.state),mark=line(li,s.state==='done'?'✓':s.state==='failed'?'!':'','span',s.state==='active'?'spin':'mark');mark.setAttribute('aria-hidden','true');line(li,s.label,'span');if(s.progress&&s.state!=='done')line(li,s.progress,'small')}
-let at=p.stages.findIndex(s=>s.state!=='done'),now=p.status==='failed'?p.error+' Everything finished so far is saved.':busy&&at>=0?'Stage '+(at+1)+' of '+p.stages.length:'';if(el('stagenow').textContent!==now)el('stagenow').textContent=now;
-if(p.status==='stopped'||p.status==='none'&&state.diagnostic==='review')resume();else if(busy)poll=setTimeout(watch,2000)}
-async function resume(){el('retry').disabled=true;try{await advance(await send('plan'))}catch(e){el('stagenow').textContent=e.message;el('retry').hidden=false}finally{el('retry').disabled=false}}
-async function advance(p){if(p.status==='building')return planning(p);let s=await(await fetch('state')).json();if(state.practice_pending)show(s);else{planCard(s);planning(s.plan)}}
-async function watch(){try{await advance(await(await fetch('plan')).json())}catch(e){poll=setTimeout(watch,5000)}}
-function planCard(s){let p=s.plan.plan,ready=s.entrance_done>=s.entrance,n=s.plan.new_answers;el('plancard').hidden=!ready||!p&&s.plan.status!=='none';el('replan').hidden=s.plan.status==='building'||!(n>0);el('replan').textContent=p?'Update my plan with '+n+' new answer'+(n===1?'':'s'):'Build my study plan';
-let steps=el('plansteps'),units=el('units'),causes=el('causes');for(let x of [steps,units,causes])x.replaceChildren();units.previousElementSibling.hidden=!p;el('plansummary').textContent=p?p.summary:'You have finished the diagnostic but have no study plan yet.';if(!p)return;
-let next=p.steps.findIndex(x=>!x.done);p.steps.forEach((x,i)=>{let d=document.createElement('details');d.open=i===next;steps.append(d);line(d,(x.done?'✓ ':'')+(i+1)+'. '+x.title+' — '+(x.done?'finished':x.successes+' of '+x.needed+' unaided successes'),'summary');line(d,x.unit_title+' · '+x.skill,'small','muted');fact(d,'Goal',x.goal);fact(d,'Why',x.why);fact(d,'What to do','');let ul=line(d,'','ul');for(let a of x.study)line(ul,a,'li');fact(d,'You are done when',x.check)});
-for(let u of p.map){let row=line(units,'','div','unit');line(row,STATUS[u.status],'span','tag '+u.status);let d=line(row,'','div');line(d,u.title,'b');line(d,u.why)}
-if(p.causes.length)line(causes,'What is behind the difficulties','h3');for(let c of p.causes)fact(causes,c.title,c.explanation);}
-function show(s){state=s;let pending=s.practice_pending;planCard(s);el('topic').textContent=s.title;el('prompt').textContent=s.prompt;el('attempt').hidden=pending;el('prepare').hidden=!pending;el('prepare').textContent=s.plan.status==='failed'?'Practise without a plan for now':'Prepare my next exercise';
-let d=s.draft||JSON.parse(localStorage.getItem(draftKey())||'{}');el('plan').value=d.plan||'';if(ide)ide.load(d.code||'');else el('code').value=d.code||'';el('formatted').textContent='';el('status').textContent='';el('help').checked=!!d.assisted;el('mode').value=s.modes.includes(d.mode)?d.mode:s.mode;hintsShown(s.hints);modeChanged();
-let why=el('whybody');why.replaceChildren();line(why,s.why.reason);for(let a of s.why.alternatives||[])line(why,'Not chosen: '+(a.label||a.skill_id||'another skill')+' ('+String(a.kind).replace('_',' ')+') — '+a.why_not,'small');
-let skills=el('skills');skills.replaceChildren();line(skills,'Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints)','h3');line(skills,s.entrance_done<s.entrance?'Finish the '+s.entrance+' diagnostic questions to get your study plan.':'Current priority: '+s.title);
-line(skills,s.due.length?'Recheck due now: '+s.due.map(x=>x.skill).join(', ')+'. A check after a gap shows what has lasted.':s.next_due?'Next recheck: '+s.next_due.skill+', from '+day(s.next_due.due)+'.':'No recheck is scheduled yet.');
-for(let [f,v] of Object.entries(s.skills).sort((a,b)=>a[1].lo-b[1].lo||b[1].n_effective-a[1].n_effective)){let extra=[];if(v.stability==='inconsistent')extra.push('recent results are inconsistent');if(v.retention==='demonstrated')extra.push('held after a delay');if(v.retention==='gap_observed')extra.push('a delayed check showed a gap');if(v.not_counted)extra.push(v.not_counted+' not counted');line(skills,f+' — '+v.range_text+(extra.length?'; '+extra.join('; '):''))}
-if(s.sealed)line(skills,'Exam practice: these estimates, the reason above and the next exercise do not use your last attempt until you submit the next one.','small');line(skills,s.disclaimer+'.','small');
-let history=el('history');history.replaceChildren();for(let r of [...s.history].reverse()){let item=document.createElement('details');history.append(item);line(item,r.problem,'summary');line(item,r.plan,'pre');if(r.code&&window.Editor)Editor.show(item,r.code);else line(item,r.code,'pre');attempt(item,r)}
-let r=s.history.at(-1),first=!!r&&r.kind==='entrance';el('last').hidden=!r||first;el('pastcard').open=first;if(r){el('feedback').replaceChildren();attempt(el('feedback'),r)}
-planning(s.plan);if(s.diagnostic==='questions'&&!s.turn&&!el('intro').open)el('intro').showModal()}
+function listing(parent,code){if(!code)return;if(window.Editor)Editor.show(parent,code);else line(parent,code,'pre')}
+function day(t){return new Date(t*1000).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}
+// Without the editor script the plain textarea still works.
+function editorOn(id,label,onCursor,onFormat){return window.Editor?Editor.attach(el(id),{label,onCursor:onCursor||(()=>{}),onFormat:onFormat||(()=>{})}):{load:t=>el(id).value=t,replace:t=>el(id).value=t,focus:()=>el(id).focus()}}
 async function send(path,body){let r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});let s=await r.json();if(!r.ok)throw Error(typeof s.detail==='string'?s.detail:'Check the length of your answer.');return s}
+async function getState(){return await(await fetch('state')).json()}
+// Runs work with its buttons off and a note showing. An error replaces the note and everything typed stays.
+async function busy(note,text,buttons,work){note.textContent=text;note.classList.toggle('busy',!!text);for(let b of buttons)b.disabled=true;let said='';try{await work()}catch(e){said=e.message}for(let b of buttons)b.disabled=false;note.classList.remove('busy');note.textContent=said;return !said}
+
+// --- editors
+const ide=editorOn('code','Your Python attempt',(l,c)=>el('cursor').textContent='Ln '+l+', Col '+c,tidy),fixer=editorOn('fixcode','Your Python, new version'),filler=editorOn('fillcode','The code to complete');
+function formatNote(text){el('formatted').textContent=state&&state.diagnostic?'':text}
+async function tidy(asked){let code=el('code').value;if(!code.trim())return;try{let r=await send('format',{code});if(el('code').value!==code)return;if(r.code===null){if(asked)formatNote('Cannot format this yet');return}ide.replace(r.code);formatNote('Formatted')}catch(e){if(asked)formatNote('Formatting is unavailable')}}
+el('format').onclick=()=>tidy(true);
+document.querySelector('label[for=code]').onclick=()=>ide.focus();
+
+// --- which screen: one thing at a time
+const last=()=>state.history.at(-1),READ='asia-read';
+function unread(){let r=last();return !!r&&localStorage.getItem(READ)!==String(r.created)}
+function screen(){let s=state,first=last()?.kind==='entrance';
+ if(s.diagnostic==='questions')return 'exercise';
+ if(s.diagnostic==='review'||s.practice_pending&&first&&['building','stopped','failed'].includes(s.plan.status))return 'planning';
+ if(first&&unread()&&s.plan.plan)return 'overview';
+ if(s.practice_pending||!first&&unread())return 'review';
+ return s.lesson?'lesson':'exercise'}
+function show(s){let was=state&&screen();state=s;let now=screen(),asking=s.diagnostic==='questions';
+ for(let id of ['planning','overview','review','lesson','exercise'])el(id).hidden=id!==now;
+ el('nav').hidden=!!s.diagnostic||now==='planning';el('bar').hidden=!asking;el('bar').max=s.entrance;el('bar').value=s.entrance_done;
+ el('phase').textContent=asking?'Diagnostic · question '+(s.entrance_done+1)+' of '+s.entrance:{planning:'Diagnostic finished. Your answers are saved.',review:'Feedback',lesson:'Short lesson · '+s.lesson?.skill,overview:'',exercise:s.title}[now];
+ if(!s.diagnostic){cards(s);skillCard(s);pastCard(s)}
+ clearTimeout(timer);clearTimeout(poll);({planning(){},overview(){},review:reviewScreen,lesson:lessonScreen,exercise:exerciseScreen})[now]();
+ planning(s.plan);if(s.preparing)poll=setTimeout(refresh,2000);
+ if(was&&was!==now)scrollTo(0,0);
+ if(asking&&!s.turn&&!el('intro').open)el('intro').showModal()}
+// Waits for the next exercise without disturbing a fix that is being typed.
+async function refresh(){try{let s=await getState();if(s.preparing){poll=setTimeout(refresh,2000);return}let open=!el('fixform').hidden,typed=[el('fixplan').value,el('fixcode').value];show(s);if(open&&screen()==='review')openFix(...typed)}catch(e){poll=setTimeout(refresh,5000)}}
+
+// --- the planning agent's stages
+function planning(p){let busy=p.status==='building',box=el('stages');state.plan=p;el('retry').hidden=p.status!=='failed';el('noplan').hidden=p.status!=='failed'||!!state.diagnostic;box.replaceChildren();
+ for(let s of p.stages){let li=line(box,'','li',s.state),mark=line(li,s.state==='done'?'✓':s.state==='failed'?'!':'','span',s.state==='active'?'spin':'dot');mark.setAttribute('aria-hidden','true');line(li,s.label,'span');if(s.progress&&s.state!=='done')line(li,s.progress,'small')}
+ let at=p.stages.findIndex(s=>s.state!=='done'),now=p.status==='failed'?p.error+' Everything finished so far is saved.':busy&&at>=0?'Stage '+(at+1)+' of '+p.stages.length:'';if(el('stagenow').textContent!==now)el('stagenow').textContent=now;
+ if(p.status==='stopped'||p.status==='none'&&state.diagnostic==='review')resume();else if(busy&&!state.preparing){clearTimeout(poll);poll=setTimeout(watch,2000)}}
+async function resume(){el('retry').disabled=true;try{await advance(await send('plan'))}catch(e){el('stagenow').textContent=e.message;el('retry').hidden=false}finally{el('retry').disabled=false}}
+// On the waiting page a finished plan opens the next screen; during practice only the plan itself is refreshed.
+async function advance(p){if(p.status!=='building'){let s=await getState();if(screen()==='planning')return show(s);p=s.plan}state.plan=p;cards(state);planning(p)}
+async function watch(){try{await advance(await(await fetch('plan')).json())}catch(e){poll=setTimeout(watch,5000)}}
+el('retry').onclick=resume;
+el('begin').onclick=()=>{localStorage.setItem(READ,last().created);show(state)};
+
+// --- plan, progress and past answers
+const STATUS={solid:'solid so far',shaky:'shaky',gap:'gap',untested:'not tested'};
+function cards(s){planCard(el('plancard'),s);planCard(el('overplan'),s)}
+function planCard(box,s){let p=s.plan.plan,n=s.plan.new_answers,status=s.plan.status;box.replaceChildren();
+ if(status==='building')line(box,'Your plan is being updated in the background. You can go on working.','p','small');if(status==='failed')line(box,s.plan.error+' Your earlier plan still stands.','p','small');
+ line(box,p?p.summary:'You have finished the diagnostic but have no study plan yet.');
+ if(p){let next=p.steps.findIndex(x=>!x.done);if(next<0)line(box,'You have finished every step. Practice goes on with whatever is due for review or least certain.');
+  p.steps.forEach((x,i)=>{let d=line(box,'','details');d.open=i===next;line(d,(x.done?'✓ ':'')+(i+1)+'. '+x.title+' — '+(x.done?'finished':x.successes+' of '+x.needed+' unaided successes'),'summary');line(d,x.unit_title+' · '+x.skill,'p','small');fact(d,'Goal',x.goal);fact(d,'Why',x.why);fact(d,'What to do','');let ul=line(d,'','ul');for(let a of x.study)line(ul,a,'li');fact(d,'You are done when',x.check)})}
+ if(box.id==='plancard'&&(status==='ready'||status==='failed'||status==='none')&&n>0){let b=line(box,p?'Update my plan with '+n+' new answer'+(n===1?'':'s'):'Build my study plan','button','quiet');b.type='button';b.onclick=()=>{b.disabled=true;resume()}}
+ if(!p)return;
+ if(p.causes.length)line(box,'What is behind the difficulties','h3');for(let c of p.causes)fact(box,c.title,c.explanation);
+ line(box,'Where you are in the course','h3');for(let u of p.map){let row=line(box,'','div','mark');line(row,STATUS[u.status],'span','tag '+u.status);let d=line(row,'','div');line(d,u.title,'b');line(d,u.why)}}
+function skillCard(s){let box=el('skillcard');box.replaceChildren();line(box,'What your own work shows','h2');
+ line(box,s.due.length?'Recheck due now: '+s.due.map(x=>x.skill).join(', ')+'. A check after a gap shows what has lasted.':s.next_due?'Next recheck: '+s.next_due.skill+', from '+day(s.next_due.due)+'.':'No recheck is scheduled yet.');
+ for(let [f,v] of Object.entries(s.skills)){let d=line(box,'','div','skill');line(d,f,'b');if(v.needs.length)line(d,' · builds on '+v.needs.join(', '),'span','small');
+  let dots=line(d,'','div','dots');for(let x of v.strip)line(dots,'','i',x);dots.setAttribute('role','img');dots.setAttribute('aria-label',v.strip.length?v.strip.map(x=>({s:'success',g:'gap',n:'not counted'})[x]).join(', '):'no answers yet');
+  if(v.n_effective>=3){let bar=line(d,'','div','range');bar.setAttribute('aria-hidden','true');let b=line(bar,'','b');b.style.left=100*v.lo+'%';b.style.width=100*(v.hi-v.lo)+'%';line(bar,'','u').style.left=100*v.mean+'%'}
+  let extra=[];if(v.stability==='inconsistent')extra.push('recent results are inconsistent');if(v.retention==='demonstrated')extra.push('held after a delay');if(v.retention==='gap_observed')extra.push('a delayed check showed a gap');if(v.not_counted)extra.push(v.not_counted+' not counted');line(d,v.range_text+(extra.length?'; '+extra.join('; '):''),'p','small')}
+ line(box,'Dots run from oldest to newest. Filled: solved alone. Ring: a gap. Small: recorded but not counted, because of help, a repeat or an uncertain grade.','p','small');
+ if(s.calibration){line(box,'How well you judge yourself','h3');for(let c of s.calibration)line(box,'When you said '+({guessing:'guessing',unsure:'unsure',fairly:'fairly sure',certain:'certain'})[c.confidence]+': '+c.right+' of '+c.answers+' right.')}
+ if(s.sealed)line(box,'Exam practice: these estimates and the next exercise do not use your last attempt until you submit the next one.','p','small');
+ line(box,'Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints). '+s.disclaimer+'.','p','small')}
+function pastCard(s){let box=el('pastcard');box.replaceChildren();if(!s.history.length)line(box,'Nothing yet.');for(let r of [...s.history].reverse()){let d=line(box,'','details','skill');line(d,(r.turn+1)+'. '+r.problem.slice(0,90)+(r.problem.length>90?'…':''),'summary');
+ d.ontoggle=()=>{if(d.dataset.full)return;d.dataset.full=1;rich(d,r.problem);if(r.plan){line(d,'Your idea','div','label');line(d,r.plan,'pre')}if(r.code){line(d,'Your Python','div','label');listing(line(d,'','div','code'),r.code)}judged(d,r);
+  for(let v of r.beside?.revisions||[])version(d,v);let l=r.beside?.lesson;if(l){let x=line(d,'','details');line(x,'The lesson before it: '+l.title,'summary');explained(x,l);line(x,'Fill in the blanks, completed','div','label');rich(x,l.check.task);listing(line(x,'','div','code'),l.check.solution)}}}}
+function openDrawer(id){for(let x of ['plancard','skillcard','pastcard'])el(x).hidden=x!==id;for(let b of document.querySelectorAll('.tab'))b.setAttribute('aria-selected',b.dataset.tab===id);if(!el('drawer').open)el('drawer').showModal();document.querySelector('.tab[data-tab='+id+']').focus();el('drawer').scrollTop=0}
+for(let b of document.querySelectorAll('[data-open]'))b.onclick=()=>openDrawer(b.dataset.open);for(let b of document.querySelectorAll('.tab'))b.onclick=()=>openDrawer(b.dataset.tab);
+el('drawer').onclick=e=>{if(e.target===el('drawer'))el('drawer').close()};
+
+// --- feedback
+const WORD={success:'shown',gap:'gap',unknown:'not judged'};
+function quoted(box,text){if(text&&text.length<400)line(line(box,'','p'),text,'code','wrap')}
+function judged(box,r){if(r.withheld){line(box,'Exam practice: feedback on this attempt is shown after you submit the next one.');return}
+ rich(box,r.feedback);if(r.skipped)return;for(let d of r.diagnosis||[])if(d.code!=='none')line(box,d.text,'p','muted');
+ for(let [f,o] of Object.entries(r.observations)){let row=line(box,'','div','mark');line(row,WORD[o.result],'span','tag '+o.result);let d=line(row,'','div');line(d,f,'b');quoted(d,o.quote);rich(d,o.reason==='evidence quote not found'?'The grader could not point to a line of yours, so this is not counted.':o.reason)}
+ let notes=r.beside?.notes||[];if(notes.length)line(box,'A closer look','h3');for(let n of notes){let d=line(line(box,'','div','mark'),'','div');quoted(d,n.quote);rich(d,n.what);line(d,'Likely cause: '+n.likely_cause,'p','small')}
+ if(r.condition)line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
+ if(['fairly','certain'].includes(r.confidence)&&Object.values(r.observations).some(o=>o.result==='gap'))line(box,'You were sure of this one, so it is worth a second look: something you trust may not be quite right.','p','small')}
+function version(box,v){let d=line(box,'','div','card');line(d,'Your new version','h3');if(v.plan)line(d,v.plan,'pre');listing(line(d,'','div','code'),v.code);judged(d,v)}
+function reviewScreen(){let s=state,r=last(),seen=Object.entries(r.observations||{}),gaps=seen.filter(([,o])=>o.result==='gap').map(([f])=>f),tried=r.beside?.revisions||[],ready=!s.practice_pending;
+ el('verdict').textContent=r.withheld?'Saved':r.skipped?'Noted':gaps.length?'Not quite yet: '+gaps.join(', '):seen.some(([,o])=>o.result==='success')?'This works':'Not judged';
+ el('feedback').replaceChildren();judged(el('feedback'),r);
+ el('next').hidden=!ready&&!s.preparing;el('next').disabled=!ready;el('next').textContent=s.lesson?'Next: a short lesson':'Next exercise';el('prepare').hidden=ready||s.preparing;
+ el('nextnote').textContent=ready?'':s.preparing?'Your next step is being written and checked, which can take a few minutes.'+(gaps.length?' Read the feedback or fix your answer meanwhile.':''):'Your attempt is saved. The next exercise could not be prepared yet.';el('nextnote').classList.toggle('busy',s.preparing);
+ el('fix').hidden=!r.beside||r.skipped||!gaps.length;el('solve').hidden=!r.beside?.has_solution;el('solve').textContent=gaps.length&&!tried.length?'Show a worked solution without another try':'Show a worked solution';
+ el('fixform').hidden=true;for(let id of ['solution','versions'])el(id).replaceChildren();for(let v of [...tried].reverse())version(el('versions'),v)}
+function openFix(plan,code){el('fixform').hidden=false;el('fixplan').value=plan;fixer.load(code)}
+el('fix').onclick=()=>{let r=last(),v=r.beside.revisions.at(-1)||r;openFix(v.plan,v.code);el('fixform').scrollIntoView();fixer.focus()};
+el('fixform').onsubmit=async e=>{e.preventDefault();if(await busy(el('fixstatus'),'Looking at your new version…',[el('fixform').querySelector('button')],async()=>show(await send('revise',{turn:last().turn,plan:el('fixplan').value,code:el('fixcode').value}))))el('versions').scrollIntoView()};
+el('solve').onclick=()=>busy(el('solvenote'),'Opening…',[el('solve')],async()=>{let r=await fetch('solution?turn='+last().turn),s=await r.json();if(!r.ok)throw Error(s.detail);el('solution').replaceChildren();line(el('solution'),'One way to do it. Compare it with yours line by line; a different approach can be just as right.','p','small');listing(el('solution'),s.solution)});
+el('next').onclick=()=>{localStorage.setItem(READ,last().created);show(state)};
+el('prepare').onclick=()=>busy(el('nextnote'),'Preparing your next exercise…',[el('prepare')],async()=>show(await send('practice')));
+el('noplan').onclick=()=>busy(el('stagenow'),'Preparing an exercise…',[el('noplan')],async()=>{let s=await send('practice');localStorage.setItem(READ,s.history.at(-1).created);show(s)});
+
+// --- the lesson
+function explained(box,l){rich(box,l.explanation);line(box,'An example','h3');rich(box,l.example.task);listing(line(box,'','div','code'),l.example.code);let ol=line(box,'','ol');for(let x of l.example.steps)rich(ol,x,'li')}
+function lessonScreen(){let l=state.lesson,box=el('lessonbody'),begun=l.stage!=='predict',over=l.stage==='result';box.replaceChildren();el('lessontitle').textContent=l.title;
+ document.querySelectorAll('.steps li').forEach((x,i)=>x.classList.toggle('on',i<=(begun?2:0)));line(box,l.reason,'p','small');rich(box,l.need);
+ el('predict').hidden=begun;el('fill').hidden=!begun;el('closelesson').hidden=!over;el('skiplesson').hidden=over;
+ if(!begun){el('question').replaceChildren();rich(el('question'),l.question,'span');el('guess').value='';return}
+ line(box,'The question','h3');rich(box,l.question);if(l.prediction)fact(box,'You said',l.prediction);line(box,'Answer','h3');rich(box,l.answer);line(box,'How it works','h3');explained(box,l);
+ el('filltask').replaceChildren();rich(el('filltask'),l.check.task,'span');filler.load(l.tries.at(-1)?.code||l.check.starter);
+ let tries=el('tries');tries.replaceChildren();for(let t of l.tries){let row=line(tries,'','div','mark');line(row,t.result==='success'?'right':'not yet','span','tag '+t.result);let d=line(row,'','div');rich(d,t.feedback);if(t.missing&&t.result!=='success')rich(d,'Still needed: '+t.missing)}
+ if(over){if(l.tries.at(-1)?.result!=='success'){line(tries,'One way to complete it','div','label');listing(line(tries,'','div','code'),l.solution)}line(tries,'Now use the same idea on a new problem, without help. That one counts.')}
+ el('fill').querySelector('.row').hidden=over}
+const step=(name,text,note)=>busy(el('lessonstatus'),note,[...document.querySelectorAll('#lesson button')],async()=>show(await send('lesson',{turn:state.turn,step:name,text})));
+el('predict').onsubmit=async e=>{e.preventDefault();if(await step('predict',el('guess').value,''))el('lesson').scrollIntoView()};
+el('fill').onsubmit=async e=>{e.preventDefault();if(await step('check',el('fillcode').value,'Checking…'))el('tries').scrollIntoView({block:'center'})};
+el('closelesson').onclick=()=>step('close','','');el('skiplesson').onclick=()=>step('skip','','');
+
+// --- the exercise
+function draftKey(){return 'asia-turn-'+state.turn+'-'+(last()?.created||0)}
+function fields(){return {turn:state.turn,plan:el('plan').value,code:el('code').value,assisted:el('help').checked,mode:el('mode').value}}
+function hintsShown(list){let box=el('hints');box.replaceChildren();for(let h of list)rich(box,h);el('help').disabled=!!list.length;if(list.length){el('help').checked=true;line(box,'A hint was given, so this attempt is recorded as assisted and does not count as independent evidence.','small')}el('hint').textContent=list.length?'Give me a bit more':'Give me a hint'}
+function modeChanged(){el('hint').hidden=!!state.diagnostic||['independent','exam'].includes(el('mode').value)}
+function exerciseScreen(){let s=state,asking=s.diagnostic==='questions';el('work').classList.toggle('two',!asking);el('topic').textContent=s.title;el('prompt').replaceChildren();rich(el('prompt'),s.prompt);
+ let d=s.draft||JSON.parse(localStorage.getItem(draftKey())||'{}');el('plan').value=d.plan||'';ide.load(d.code||'');el('formatted').textContent='';el('status').textContent='';el('help').checked=!!d.assisted;el('mode').value=s.modes.includes(d.mode)?d.mode:s.mode;for(let x of document.querySelectorAll('[name=sure]'))x.checked=false;
+ hintsShown(s.hints);modeChanged();for(let id of ['why','modebox'])el(id).hidden=asking;
+ el('helptext').textContent=asking?'I had help with this one':'I used a hint or followed a worked answer';el('send').textContent=!asking?'Review my attempt':s.entrance_done+1<s.entrance?'Save and go to the next question':'Save and finish the diagnostic';
+ let why=el('whybody');why.replaceChildren();line(why,s.why.reason);for(let a of s.why.alternatives||[])line(why,'Not chosen: '+(a.label||a.skill_id||'another skill')+' ('+String(a.kind).replace('_',' ')+') — '+a.why_not)}
 el('attempt').oninput=()=>{if(!state)return;el('formatted').textContent='';let body=fields();localStorage.setItem(draftKey(),JSON.stringify(body));clearTimeout(timer);timer=setTimeout(()=>send('draft',body).catch(()=>{}),800)};
 el('mode').onchange=()=>{if(state)modeChanged()};
-el('hint').onclick=async()=>{if(!state)return;working('Finding a hint…');let said='';try{let h=await send('hint',{turn:state.turn,plan:el('plan').value,code:el('code').value,mode:el('mode').value});state.hints=h.hints;hintsShown(h.hints)}catch(e){said=e.message}finally{working('');el('status').textContent=said}};
-el('prepare').onclick=async()=>{el('prepare').disabled=true;el('phase').textContent='Preparing your next exercise…';try{show(await send('practice'))}catch(e){el('phase').textContent=e.message}finally{el('prepare').disabled=false}};
-function working(text){el('status').textContent=text;el('status').classList.toggle('busy',!!text);for(let b of ['send','hint','skip'])el(b).disabled=!!text}
-async function submit(skip){if(!state)return;let key=draftKey(),said='',asking=!!state.diagnostic;working(skip||asking?'Saving…':'Reviewing your work. This can take a minute…');try{if(!skip)await tidy();clearTimeout(timer);let s=await send('answer',{...fields(),skip});localStorage.removeItem(key);show(s);said=asking?'Answer '+s.turn+' saved.':'Attempt saved.';if(asking)scrollTo(0,0);else(el('planning').hidden?el('last'):el('planning')).scrollIntoView()}catch(e){said=e.message}finally{working('');el('status').textContent=said}}
+const controls=['send','hint','skip'].map(el);
+el('hint').onclick=()=>busy(el('status'),'Finding a hint…',controls,async()=>{let h=await send('hint',{turn:state.turn,plan:el('plan').value,code:el('code').value,mode:el('mode').value});state.hints=h.hints;hintsShown(h.hints);el('hints').scrollIntoView({block:'nearest'})});
+async function submit(skip){if(!state||el('send').disabled)return;let key=draftKey(),asking=!!state.diagnostic,confidence=document.querySelector('[name=sure]:checked')?.value||null;
+ let ok=await busy(el('status'),skip||asking?'Saving…':'Reviewing your work. This can take a minute…',controls,async()=>{if(!skip)await tidy();clearTimeout(timer);let s=await send('answer',{...fields(),skip,confidence});localStorage.removeItem(key);show(s)});
+ if(ok&&asking&&screen()==='exercise'){el('status').textContent='Answer '+state.turn+' saved.';scrollTo(0,0)}}
 el('attempt').onsubmit=e=>{e.preventDefault();submit(false)};
-el('skip').onclick=()=>{if(!(el('plan').value+el('code').value).trim()||confirm('Skip this question? What you wrote is saved but will not be graded.'))submit(true)};
-el('retry').onclick=resume;
-el('replan').onclick=async()=>{await resume();el('replan').hidden=true;el('planning').scrollIntoView()};
-fetch('state').then(r=>r.json()).then(show).catch(()=>el('status').textContent='Could not open the session. Refresh to retry.');
+el('attempt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat){e.preventDefault();e.stopPropagation();submit(false)}},true);
+el('skip').onclick=()=>{if(!(el('plan').value+el('code').value).trim()||confirm('Leave this question? What you wrote is saved but will not be graded.'))submit(true)};
+getState().then(show).catch(()=>el('phase').textContent='Could not open the session. Refresh to retry.');
 </script></html>
