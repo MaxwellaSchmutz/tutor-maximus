@@ -1,0 +1,43 @@
+/* Role colours for every page. Dark by default; light follows the browser or system setting. */
+:root{
+  color-scheme:dark;
+  /* surfaces */
+  --bg:#15191b;--surface:#1b2023;--raised:#22282b;--hover:#293033;--well:#101416;--bubble:#232b2c;
+  /* --line is decoration only; --edge outlines controls */
+  --line:#2c3437;--edge:#66736f;
+  /* text */
+  --text:#d9dedb;--soft:#b4bdb9;--muted:#95a09b;
+  /* accent */
+  --accent:#8fb8a6;--accent-hover:#a5cbb9;--accent-ink:#10201a;--focus:#a9cfe0;
+  /* state: ink and tint */
+  --ok:#93c29a;--ok-bg:#1d2b22;
+  --warn:#d9b878;--warn-bg:#2d2719;
+  --bad:#dd9a8c;--bad-bg:#2f211e;
+  --info:#93b4d0;--info-bg:#1c2831;
+  /* progress dots */
+  --dot-red:#d9705c;--dot-orange:#d08a3e;--dot-yellow:#e5cf72;--dot-green:#6cae7c;
+  /* paper for handwriting, photos, page images and QR codes: white in both themes */
+  --paper:#ffffff;--paper-ink:#263b32;--paper-dot:#cdd9c3;
+  /* shape; shadows are for menus and dialogs only */
+  --r-s:6px;--r-m:10px;--r-l:16px;
+  --shadow:0 12px 32px #00000066;--scrim:#000000a6;
+}
+@media(prefers-color-scheme:light){
+  :root{
+    color-scheme:light;
+    --bg:#f7f7f4;--surface:#fdfdfb;--raised:#ffffff;--hover:#e9ede7;--well:#ffffff;--bubble:#eef1ec;
+    --line:#dfe3dc;--edge:#78857d;
+    --text:#202a25;--soft:#435049;--muted:#55635b;
+    --accent:#2c5f4b;--accent-hover:#1f4a39;--accent-ink:#ffffff;--focus:#1d6a8a;
+    --ok:#2f6b3c;--ok-bg:#e6f1e7;
+    --warn:#7a5510;--warn-bg:#f7efdc;
+    --bad:#98402c;--bad-bg:#fae9e4;
+    --info:#2d5f86;--info-bg:#e5eef5;
+    --dot-red:#b24b39;--dot-orange:#b8691a;--dot-yellow:#97800f;--dot-green:#3c7a52;
+    --shadow:0 12px 32px #20302822;--scrim:#152b2280;
+  }
+}
+html,body{background:var(--bg);color:var(--text)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+::placeholder{color:var(--muted);opacity:1}
+select:disabled,input:disabled,textarea:disabled{opacity:1;color:var(--muted)}

@@ -72,6 +72,7 @@
 !/tests/test_math_evidence.py
 !/tests/test_kg_extract.py
 !/tests/test_core_api.py
+!/tests/test_theme.py
 !/tests/test_demo.py
 !/tests/test_isolation.py
 !/scripts/demo.py
