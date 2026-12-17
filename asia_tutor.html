@@ -15,7 +15,7 @@ main{max-width:1320px;margin:auto;padding:8px 24px 64px}.narrow{max-width:800px;
 p,li{max-width:68ch}.prose,.prose p{font-size:17px;line-height:1.65}.prose p.small{font-size:14px;line-height:1.5}.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
 label,.label{display:block;font-weight:600;margin:16px 0 6px}small,.small{font-size:14px;color:var(--muted)}.muted{color:var(--muted)}
 textarea,select{width:100%;padding:11px 13px;background:var(--well);color:var(--text);border:1px solid var(--edge);border-radius:8px;font:inherit}
-textarea{display:block;min-height:92px;resize:vertical}select{width:auto;max-width:100%}
+textarea{display:block;min-height:92px;resize:vertical}::placeholder{color:var(--muted);opacity:1}select{width:auto;max-width:100%}
 button{min-height:42px;padding:9px 18px;border:1px solid transparent;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-family:inherit;font-size:15px;font-weight:600;cursor:pointer}
 button:hover{background:var(--accent-hover)}button.quiet{background:transparent;color:var(--text);border-color:var(--edge);font-weight:500}button.quiet:hover{background:var(--hover);border-color:var(--accent)}
 button:disabled,button.quiet:disabled{cursor:default;background:var(--raised);color:var(--muted);border-color:var(--line)}
@@ -44,7 +44,7 @@ fieldset{border:0;padding:0;margin:18px 0 0}legend{font-weight:600;padding:0;mar
 .range{position:relative;height:8px;border-radius:4px;background:var(--raised);margin:9px 0 5px;max-width:420px}.range b{position:absolute;top:0;bottom:0;background:var(--edge);border-radius:4px}.range u{position:absolute;top:-3px;width:2px;height:14px;background:var(--text)}
 .plan details{border-top:1px solid var(--line);padding:11px 0}.plan summary{color:var(--text);font-weight:600}
 dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:inherit}dialog::backdrop{background:#080b0cb3}
-#drawer{margin:0 0 0 auto;width:min(620px,100vw);max-width:100vw;height:100vh;max-height:100vh;border-radius:0;border-width:0 0 0 1px;padding:0 28px 40px}#drawer>.top{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;padding:18px 0 12px;background:var(--surface);border-bottom:1px solid var(--line);margin-bottom:18px}#drawer>.top form{margin-left:auto}.tab[aria-selected=true]{background:var(--raised);border-color:var(--accent)}
+#drawer{margin:0 0 0 auto;width:min(620px,100vw);max-width:100vw;height:100vh;max-height:100vh;border-radius:0;border-width:0 0 0 1px;padding:0 28px 40px}#drawer>.top{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;padding:18px 0 12px;background:var(--surface);border-bottom:1px solid var(--line);margin-bottom:18px}#drawer>.top form{margin-left:auto}.tab[aria-pressed=true]{background:var(--raised);border-color:var(--accent)}
 @media(max-width:600px){main,header{padding-left:14px;padding-right:14px}.card{padding:18px 16px}#drawer{padding:0 16px 32px}#drawer>.top{flex-wrap:wrap}.tag{width:78px}.steps{font-size:13px}}
 </style>
 <dialog id="intro" aria-labelledby="introtitle"><h2 id="introtitle">First, a 10-question diagnostic</h2><p>It finds out what you already know, so the tutor can build a study plan for you.</p><ul><li>Write your idea, some Python, or both. Notes are fine; work on your own.</li><li>Not sure? Choose “I don’t know this yet”. That helps too.</li><li>You get no feedback until all 10 are done.</li><li>Every answer is saved. You can stop and come back.</li></ul><form method="dialog"><button autofocus>Start question 1</button></form></dialog>
@@ -62,8 +62,8 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding
 <form id="fixform" class="card" hidden><h2>Fix it</h2><p class="muted">Change your answer and have it looked at again. This is for learning; it does not count either way.</p><label for="fixplan">Your idea</label><textarea id="fixplan"></textarea><label for="fixcode">Your Python</label><div class="ide short"><textarea id="fixcode" spellcheck="false"></textarea></div><div class="row"><button>Check this version</button><span id="fixstatus" role="status"></span></div></form><div id="versions"></div></section>
 
 <section id="lesson" class="narrow" hidden><ol class="steps"><li>Predict</li><li>See how it works</li><li>Fill in the blanks</li><li>Try one alone</li></ol><div class="card prose"><h2 id="lessontitle"></h2><div id="lessonbody"></div></div>
-<form id="predict" class="card"><h2>What do you think?</h2><p id="question" class="prose wrap"></p><textarea id="guess" aria-labelledby="question" placeholder="Your best guess and why. A wrong guess still helps you remember the answer."></textarea><div class="row"><button>See how it works</button></div></form>
-<form id="fill" class="card" hidden><h2>Fill in the blanks</h2><p id="filltask" class="prose wrap"></p><div class="ide short"><textarea id="fillcode" aria-label="The code to complete" spellcheck="false"></textarea></div><div id="tries"></div><div class="row"><button>Check it</button></div></form>
+<form id="predict" class="card"><h2>What do you think?</h2><div id="question" class="prose"></div><p class="small" id="guessnote">Your best guess and why. A wrong guess still helps you remember the answer.</p><textarea id="guess" aria-labelledby="question" aria-describedby="guessnote"></textarea><div class="row"><button>See how it works</button></div></form>
+<form id="fill" class="card" hidden><h2>Fill in the blanks</h2><div id="filltask" class="prose"></div><div class="ide short"><textarea id="fillcode" aria-label="The code to complete" spellcheck="false"></textarea></div><div id="tries"></div><div class="row"><button>Check it</button></div></form>
 <div class="row"><button id="closelesson" type="button" hidden>Try one on your own</button><button id="skiplesson" type="button" class="quiet">Skip the lesson</button><span id="lessonstatus" role="status"></span></div></section>
 
 <section id="exercise" hidden><div id="work"><div id="ask"><div class="card"><h2 id="topic"></h2><div id="prompt" class="prose"></div><details id="why"><summary>Why this exercise?</summary><div id="whybody" class="small"></div></details><div id="hints"></div></div></div>
@@ -75,7 +75,7 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding
 <script src="editor.js"></script>
 <script>
 const el=id=>document.getElementById(id);
-let state,timer,poll;
+let state,timer,poll,loading=false;
 
 // --- small helpers
 function line(parent,text,tag='p',cls){const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;parent.append(node);return node}
@@ -99,6 +99,10 @@ async function tidy(asked){let code=el('code').value;if(!code.trim())return;try{
 el('format').onclick=()=>tidy(true);
 document.querySelector('label[for=code]').onclick=()=>ide.focus();
 
+// --- what is typed in a lesson or a fix stays in this browser until it is sent
+const note=id=>'asia-typed-'+id+'-'+state.turn+'-'+(state.history.at(-1)?.created||0),typed=id=>localStorage.getItem(note(id))||'',sent=(...ids)=>ids.forEach(id=>localStorage.removeItem(note(id)));
+for(let id of ['guess','fillcode','fixplan','fixcode'])el(id).addEventListener('input',()=>{if(state&&!loading)localStorage.setItem(note(id),el(id).value)});
+
 // --- which screen: one thing at a time
 const last=()=>state.history.at(-1),READ='asia-read';
 function unread(){let r=last();return !!r&&localStorage.getItem(READ)!==String(r.created)}
@@ -117,8 +121,8 @@ function show(s){let was=state&&screen();state=s;let now=screen(),asking=s.diagn
  planning(s.plan);if(s.preparing)poll=setTimeout(refresh,2000);
  if(was&&was!==now)scrollTo(0,0);
  if(asking&&!s.turn&&!el('intro').open)el('intro').showModal()}
-// Waits for the next exercise without disturbing a fix that is being typed.
-async function refresh(){try{let s=await getState();if(s.preparing){poll=setTimeout(refresh,2000);return}let open=!el('fixform').hidden,typed=[el('fixplan').value,el('fixcode').value];show(s);if(open&&screen()==='review')openFix(...typed)}catch(e){poll=setTimeout(refresh,5000)}}
+// Waits for the next exercise. The feedback, an open solution and a fix being typed are left as they are.
+async function refresh(){try{let s=await getState();if(s.preparing){poll=setTimeout(refresh,2000);return}if(screen()==='review'&&s.turn===state.turn){state=s;nextStep();cards(s)}else show(s)}catch(e){poll=setTimeout(refresh,5000)}}
 
 // --- the planning agent's stages
 function planning(p){let busy=p.status==='building',box=el('stages');state.plan=p;el('retry').hidden=p.status!=='failed';el('noplan').hidden=p.status!=='failed'||!!state.diagnostic;box.replaceChildren();
@@ -135,12 +139,12 @@ el('begin').onclick=()=>{localStorage.setItem(READ,last().created);show(state)};
 // --- plan, progress and past answers
 const STATUS={solid:'solid so far',shaky:'shaky',gap:'gap',untested:'not tested'};
 function cards(s){planCard(el('plancard'),s);planCard(el('overplan'),s)}
-function planCard(box,s){let p=s.plan.plan,n=s.plan.new_answers,status=s.plan.status;box.replaceChildren();
- if(status==='building')line(box,'Your plan is being updated in the background. You can go on working.','p','small');if(status==='failed')line(box,s.plan.error+' Your earlier plan still stands.','p','small');
+function planCard(box,s){let p=s.plan.plan,n=s.plan.new_answers,status=s.plan.status,now=JSON.stringify([p,n,status,s.plan.error]);if(box.shown===now)return;box.shown=now;box.replaceChildren();     // unchanged: leave what is open open
+ if(status==='building')line(box,'Your plan is being updated in the background. You can go on working.','p','small');if(status==='failed')line(box,s.plan.error+(p?' Your earlier plan still stands.':''),'p','small');
  line(box,p?p.summary:'You have finished the diagnostic but have no study plan yet.');
  if(p){let next=p.steps.findIndex(x=>!x.done);if(next<0)line(box,'You have finished every step. Practice goes on with whatever is due for review or least certain.');
   p.steps.forEach((x,i)=>{let d=line(box,'','details');d.open=i===next;line(d,(x.done?'✓ ':'')+(i+1)+'. '+x.title+' — '+(x.done?'finished':x.successes+' of '+x.needed+' unaided successes'),'summary');line(d,x.unit_title+' · '+x.skill,'p','small');fact(d,'Goal',x.goal);fact(d,'Why',x.why);fact(d,'What to do','');let ul=line(d,'','ul');for(let a of x.study)line(ul,a,'li');fact(d,'You are done when',x.check)})}
- if(box.id==='plancard'&&(status==='ready'||status==='failed'||status==='none')&&n>0){let b=line(box,p?'Update my plan with '+n+' new answer'+(n===1?'':'s'):'Build my study plan','button','quiet');b.type='button';b.onclick=()=>{b.disabled=true;resume()}}
+ if(box.id==='plancard'&&(status==='failed'||['ready','none'].includes(status)&&n>0)){let b=line(box,status==='failed'?'Try the plan again':p?'Update my plan with '+n+' new answer'+(n===1?'':'s'):'Build my study plan','button','quiet');b.type='button';b.onclick=()=>{b.disabled=true;resume()}}
  if(!p)return;
  if(p.causes.length)line(box,'What is behind the difficulties','h3');for(let c of p.causes)fact(box,c.title,c.explanation);
  line(box,'Where you are in the course','h3');for(let u of p.map){let row=line(box,'','div','mark');line(row,STATUS[u.status],'span','tag '+u.status);let d=line(row,'','div');line(d,u.title,'b');line(d,u.why)}}
@@ -157,7 +161,7 @@ function skillCard(s){let box=el('skillcard');box.replaceChildren();line(box,'Wh
 function pastCard(s){let box=el('pastcard');box.replaceChildren();if(!s.history.length)line(box,'Nothing yet.');for(let r of [...s.history].reverse()){let d=line(box,'','details','skill');line(d,(r.turn+1)+'. '+r.problem.slice(0,90)+(r.problem.length>90?'…':''),'summary');
  d.ontoggle=()=>{if(d.dataset.full)return;d.dataset.full=1;rich(d,r.problem);if(r.plan){line(d,'Your idea','div','label');line(d,r.plan,'pre')}if(r.code){line(d,'Your Python','div','label');listing(line(d,'','div','code'),r.code)}judged(d,r);
   for(let v of r.beside?.revisions||[])version(d,v);let l=r.beside?.lesson;if(l){let x=line(d,'','details');line(x,'The lesson before it: '+l.title,'summary');explained(x,l);line(x,'Fill in the blanks, completed','div','label');rich(x,l.check.task);listing(line(x,'','div','code'),l.check.solution)}}}}
-function openDrawer(id){for(let x of ['plancard','skillcard','pastcard'])el(x).hidden=x!==id;for(let b of document.querySelectorAll('.tab'))b.setAttribute('aria-selected',b.dataset.tab===id);if(!el('drawer').open)el('drawer').showModal();document.querySelector('.tab[data-tab='+id+']').focus();el('drawer').scrollTop=0}
+function openDrawer(id){for(let x of ['plancard','skillcard','pastcard'])el(x).hidden=x!==id;for(let b of document.querySelectorAll('.tab'))b.setAttribute('aria-pressed',b.dataset.tab===id);if(!el('drawer').open)el('drawer').showModal();document.querySelector('.tab[data-tab='+id+']').focus();el('drawer').scrollTop=0}
 for(let b of document.querySelectorAll('[data-open]'))b.onclick=()=>openDrawer(b.dataset.open);for(let b of document.querySelectorAll('.tab'))b.onclick=()=>openDrawer(b.dataset.tab);
 el('drawer').onclick=e=>{if(e.target===el('drawer'))el('drawer').close()};
 
@@ -168,19 +172,23 @@ function judged(box,r){if(r.withheld){line(box,'Exam practice: feedback on this 
  rich(box,r.feedback);if(r.skipped)return;for(let d of r.diagnosis||[])if(d.code!=='none')line(box,d.text,'p','muted');
  for(let [f,o] of Object.entries(r.observations)){let row=line(box,'','div','mark');line(row,WORD[o.result],'span','tag '+o.result);let d=line(row,'','div');line(d,f,'b');quoted(d,o.quote);rich(d,o.reason==='evidence quote not found'?'The grader could not point to a line of yours, so this is not counted.':o.reason)}
  let notes=r.beside?.notes||[];if(notes.length)line(box,'A closer look','h3');for(let n of notes){let d=line(line(box,'','div','mark'),'','div');quoted(d,n.quote);rich(d,n.what);line(d,'Likely cause: '+n.likely_cause,'p','small')}
- if(r.condition)line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
+ if(r.condition&&Object.values(r.observations).some(o=>o.result!=='unknown'))line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
  if(['fairly','certain'].includes(r.confidence)&&Object.values(r.observations).some(o=>o.result==='gap'))line(box,'You were sure of this one, so it is worth a second look: something you trust may not be quite right.','p','small')}
 function version(box,v){let d=line(box,'','div','card');line(d,'Your new version','h3');if(v.plan)line(d,v.plan,'pre');listing(line(d,'','div','code'),v.code);judged(d,v)}
-function reviewScreen(){let s=state,r=last(),seen=Object.entries(r.observations||{}),gaps=seen.filter(([,o])=>o.result==='gap').map(([f])=>f),tried=r.beside?.revisions||[],ready=!s.practice_pending;
- el('verdict').textContent=r.withheld?'Saved':r.skipped?'Noted':gaps.length?'Not quite yet: '+gaps.join(', '):seen.some(([,o])=>o.result==='success')?'This works':'Not judged';
+function reviewScreen(){let s=state,r=last(),seen=Object.entries(r.observations||{}),gaps=seen.filter(([,o])=>o.result==='gap').map(([f])=>f),tried=r.beside?.revisions||[];
+ el('verdict').textContent=r.withheld?'Saved':r.skipped?'Noted':gaps.length?'Not quite yet: '+gaps.join(', '):seen[0]?.[1].result==='success'?'This works':'Not judged';      // the first is the skill the exercise was for
  el('feedback').replaceChildren();judged(el('feedback'),r);
- el('next').hidden=!ready&&!s.preparing;el('next').disabled=!ready;el('next').textContent=s.lesson?'Next: a short lesson':'Next exercise';el('prepare').hidden=ready||s.preparing;
- el('nextnote').textContent=ready?'':s.preparing?'Your next step is being written and checked, which can take a few minutes.'+(gaps.length?' Read the feedback or fix your answer meanwhile.':''):'Your attempt is saved. The next exercise could not be prepared yet.';el('nextnote').classList.toggle('busy',s.preparing);
+ nextStep();
  el('fix').hidden=!r.beside||r.skipped||!gaps.length;el('solve').hidden=!r.beside?.has_solution;el('solve').textContent=gaps.length&&!tried.length?'Show a worked solution without another try':'Show a worked solution';
- el('fixform').hidden=true;for(let id of ['solution','versions'])el(id).replaceChildren();for(let v of [...tried].reverse())version(el('versions'),v)}
-function openFix(plan,code){el('fixform').hidden=false;el('fixplan').value=plan;fixer.load(code)}
-el('fix').onclick=()=>{let r=last(),v=r.beside.revisions.at(-1)||r;openFix(v.plan,v.code);el('fixform').scrollIntoView();fixer.focus()};
-el('fixform').onsubmit=async e=>{e.preventDefault();if(await busy(el('fixstatus'),'Looking at your new version…',[el('fixform').querySelector('button')],async()=>show(await send('revise',{turn:last().turn,plan:el('fixplan').value,code:el('fixcode').value}))))el('versions').scrollIntoView()};
+ el('fixform').hidden=true;for(let id of ['solution','versions'])el(id).replaceChildren();for(let v of [...tried].reverse())version(el('versions'),v);
+ if(gaps.length&&(typed('fixplan')||typed('fixcode')))openFix()}
+function nextStep(){let s=state,ready=!s.practice_pending;el('next').hidden=!ready&&!s.preparing;el('next').disabled=!ready;el('next').textContent=s.lesson?'Next: a short lesson':'Next exercise';el('prepare').hidden=ready||s.preparing;
+ el('nextnote').textContent=ready?'':s.preparing?'Your next step is being written and checked, which can take a few minutes. Read the feedback meanwhile.':'Your attempt is saved. The next exercise could not be prepared yet.';el('nextnote').classList.toggle('busy',s.preparing)}
+function openFix(){if(!el('fixform').hidden)return;let r=last(),v=r.beside.revisions.at(-1)||r,plan=typed('fixplan')||v.plan,code=typed('fixcode')||v.code;el('fixform').hidden=false;el('fixplan').value=plan;loading=true;fixer.load(code);loading=false}
+el('fix').onclick=()=>{openFix();el('fixform').scrollIntoView();fixer.focus()};
+// The learner may have gone on to the next screen while this version was being looked at; that screen is then left alone.
+el('fixform').onsubmit=async e=>{e.preventDefault();let turn=last().turn,here=false;await busy(el('fixstatus'),'Looking at your new version…',[el('fixform').querySelector('button')],async()=>{let s=await send('revise',{turn,plan:el('fixplan').value,code:el('fixcode').value});here=screen()==='review'&&last().turn===turn;
+ if(here){sent('fixplan','fixcode');show(s)}else if(s.turn===state.turn){state.history=s.history;pastCard(s)}});if(here)el('versions').scrollIntoView()};
 el('solve').onclick=()=>busy(el('solvenote'),'Opening…',[el('solve')],async()=>{let r=await fetch('solution?turn='+last().turn),s=await r.json();if(!r.ok)throw Error(s.detail);el('solution').replaceChildren();line(el('solution'),'One way to do it. Compare it with yours line by line; a different approach can be just as right.','p','small');listing(el('solution'),s.solution)});
 el('next').onclick=()=>{localStorage.setItem(READ,last().created);show(state)};
 el('prepare').onclick=()=>busy(el('nextnote'),'Preparing your next exercise…',[el('prepare')],async()=>show(await send('practice')));
@@ -191,28 +199,30 @@ function explained(box,l){rich(box,l.explanation);line(box,'An example','h3');ri
 function lessonScreen(){let l=state.lesson,box=el('lessonbody'),begun=l.stage!=='predict',over=l.stage==='result';box.replaceChildren();el('lessontitle').textContent=l.title;
  document.querySelectorAll('.steps li').forEach((x,i)=>x.classList.toggle('on',i<=(begun?2:0)));line(box,l.reason,'p','small');rich(box,l.need);
  el('predict').hidden=begun;el('fill').hidden=!begun;el('closelesson').hidden=!over;el('skiplesson').hidden=over;
- if(!begun){el('question').replaceChildren();rich(el('question'),l.question,'span');el('guess').value='';return}
+ if(!begun){el('question').replaceChildren();rich(el('question'),l.question);el('guess').value=typed('guess');return}
  line(box,'The question','h3');rich(box,l.question);if(l.prediction)fact(box,'You said',l.prediction);line(box,'Answer','h3');rich(box,l.answer);line(box,'How it works','h3');explained(box,l);
- el('filltask').replaceChildren();rich(el('filltask'),l.check.task,'span');filler.load(l.tries.at(-1)?.code||l.check.starter);
+ el('filltask').replaceChildren();rich(el('filltask'),l.check.task);filler.load(typed('fillcode')||l.tries.at(-1)?.code||l.check.starter);
  let tries=el('tries');tries.replaceChildren();for(let t of l.tries){let row=line(tries,'','div','mark');line(row,t.result==='success'?'right':'not yet','span','tag '+t.result);let d=line(row,'','div');rich(d,t.feedback);if(t.missing&&t.result!=='success')rich(d,'Still needed: '+t.missing)}
  if(over){if(l.tries.at(-1)?.result!=='success'){line(tries,'One way to complete it','div','label');listing(line(tries,'','div','code'),l.solution)}line(tries,'Now use the same idea on a new problem, without help. That one counts.')}
  el('fill').querySelector('.row').hidden=over}
-const step=(name,text,note)=>busy(el('lessonstatus'),note,[...document.querySelectorAll('#lesson button')],async()=>show(await send('lesson',{turn:state.turn,step:name,text})));
+const step=(name,text,note)=>busy(el('lessonstatus'),note,[...document.querySelectorAll('#lesson button')],async()=>{let s=await send('lesson',{turn:state.turn,step:name,text});sent('guess','fillcode');show(s)});
 el('predict').onsubmit=async e=>{e.preventDefault();if(await step('predict',el('guess').value,''))el('lesson').scrollIntoView()};
 el('fill').onsubmit=async e=>{e.preventDefault();if(await step('check',el('fillcode').value,'Checking…'))el('tries').scrollIntoView({block:'center'})};
 el('closelesson').onclick=()=>step('close','','');el('skiplesson').onclick=()=>step('skip','','');
 
 // --- the exercise
 function draftKey(){return 'asia-turn-'+state.turn+'-'+(last()?.created||0)}
+// The newer of the copy on the server and the one in this browser: after an outage the local one is ahead.
+function newest(s){let mine=JSON.parse(localStorage.getItem(draftKey())||'null');return mine&&(!s.draft||(mine.at||0)>(s.draft_at||0))?mine:s.draft||{}}
 function fields(){return {turn:state.turn,plan:el('plan').value,code:el('code').value,assisted:el('help').checked,mode:el('mode').value}}
 function hintsShown(list){let box=el('hints');box.replaceChildren();for(let h of list)rich(box,h);el('help').disabled=!!list.length;if(list.length){el('help').checked=true;line(box,'A hint was given, so this attempt is recorded as assisted and does not count as independent evidence.','small')}el('hint').textContent=list.length?'Give me a bit more':'Give me a hint'}
 function modeChanged(){el('hint').hidden=!!state.diagnostic||['independent','exam'].includes(el('mode').value)}
 function exerciseScreen(){let s=state,asking=s.diagnostic==='questions';el('work').classList.toggle('two',!asking);el('topic').textContent=s.title;el('prompt').replaceChildren();rich(el('prompt'),s.prompt);
- let d=s.draft||JSON.parse(localStorage.getItem(draftKey())||'{}');el('plan').value=d.plan||'';ide.load(d.code||'');el('formatted').textContent='';el('status').textContent='';el('help').checked=!!d.assisted;el('mode').value=s.modes.includes(d.mode)?d.mode:s.mode;for(let x of document.querySelectorAll('[name=sure]'))x.checked=false;
+ let d=newest(s);el('plan').value=d.plan||'';ide.load(d.code||'');el('formatted').textContent='';el('status').textContent='';el('help').checked=!!d.assisted;el('mode').value=s.modes.includes(d.mode)?d.mode:s.mode;for(let x of document.querySelectorAll('[name=sure]'))x.checked=false;
  hintsShown(s.hints);modeChanged();for(let id of ['why','modebox'])el(id).hidden=asking;
  el('helptext').textContent=asking?'I had help with this one':'I used a hint or followed a worked answer';el('send').textContent=!asking?'Review my attempt':s.entrance_done+1<s.entrance?'Save and go to the next question':'Save and finish the diagnostic';
  let why=el('whybody');why.replaceChildren();line(why,s.why.reason);for(let a of s.why.alternatives||[])line(why,'Not chosen: '+(a.label||a.skill_id||'another skill')+' ('+String(a.kind).replace('_',' ')+') — '+a.why_not)}
-el('attempt').oninput=()=>{if(!state)return;el('formatted').textContent='';let body=fields();localStorage.setItem(draftKey(),JSON.stringify(body));clearTimeout(timer);timer=setTimeout(()=>send('draft',body).catch(()=>{}),800)};
+el('attempt').oninput=()=>{if(!state)return;el('formatted').textContent='';let body=fields();localStorage.setItem(draftKey(),JSON.stringify({...body,at:Date.now()/1000}));clearTimeout(timer);timer=setTimeout(()=>send('draft',body).catch(()=>{}),800)};
 el('mode').onchange=()=>{if(state)modeChanged()};
 const controls=['send','hint','skip'].map(el);
 el('hint').onclick=()=>busy(el('status'),'Finding a hint…',controls,async()=>{let h=await send('hint',{turn:state.turn,plan:el('plan').value,code:el('code').value,mode:el('mode').value});state.hints=h.hints;hintsShown(h.hints);el('hints').scrollIntoView({block:'nearest'})});

@@ -6,6 +6,7 @@ has a second call check its content. asia_tutor.py decides when a lesson is give
 and holds the answers back.
 """
 from . import codecheck
+from .ai import AIUnavailable
 
 APPROACHES = {
     "worked_example": "Show one small problem solved from start to finish, with the reason for each step.",
@@ -27,7 +28,7 @@ check: another small problem on the same idea. starter is the code with each mis
 upcoming_exercise is what the learner does next alone. Never solve it, and do not use its names, data or scenario. Avoid the earlier approaches. If issues with a previous draft are given, fix every one.""" + VOICE
 LESSON_CHECK = """Check a short Python lesson before a learner sees it. Work out the prediction question yourself first. Trace the example code and the completed check on a concrete input, and compare with what the lesson says. Look for: a false statement, a trace with a wrong value, a wrong prediction answer, a starter whose blanks do not lead to the solution, an unexplained term, and anything that solves upcoming_exercise. Return JSON {ok:bool, issues:[string]}. ok is true only when nothing must change."""
 GRADE = """Judge a learner's completed fill-in exercise from a lesson. The reference is one correct answer; accept any other that does what the task asks. Trace the learner's code. Return JSON {result:'success'|'gap'|'unknown', missing:string, feedback:string}. missing names the one thing that is still needed, or is empty. feedback: one or two sentences on what their version does and what to look at next. Do not write the corrected code.""" + VOICE
-EXERCISE_CHECK = """Check a new Python exercise before a learner sees it. First solve the task yourself from its text alone. Then trace the reference solution and your own on the stated example and on the edge cases. Return JSON {own:string, ok:bool, issues:[string]}. ok is false if the task can be read in two ways that give different results, the stated example is wrong, the reference solution is wrong, the two solutions differ on an input the task allows, or the task can be done without target_skill."""
+EXERCISE_CHECK = """Check a new Python exercise before a learner sees it. First solve the task yourself from its text alone. Then trace the reference solution and your own on the stated example and on the edge cases. Return JSON {own:string, repeats:bool, ok:bool, issues:[string]}. repeats is true if one of recent_problems is the same problem with other names or numbers: solved by the same steps on the same shape of data. ok is false if the task can be read in two ways that give different results, the stated example is wrong, the reference solution is wrong, the two solutions differ on an input the task allows, or the task can be done without target_skill."""
 
 
 def _text(value, limit=2500):
@@ -82,14 +83,18 @@ def grade(ai, check, answer):
 
 
 def exercise(ai, prompt, context, skill_id, label):
-    """{task, solution}. The solution is None when no version of it passed, and is then neither shown nor graded against."""
+    """{task, solution, repeats}. The solution is None when no version of it passed, and is then neither shown nor graded against.
+
+    repeats: the task is still an earlier one in other words, so an answer to it is no new evidence. The check is optional:
+    when it fails or makes no sense, the exercise is used as it is, without its solution.
+    """
     out = ai.complete("asia_practice", prompt, context)
     drill = bool(context.get("tag"))
     for last in (False, True):
         task = _text(out["task"], 6000)
         if "solution" not in out:
-            return dict(task=task, solution=None)
-        facts = codecheck.facts(out["solution"])
+            return dict(task=task, solution=None, repeats=False)
+        facts, repeats = codecheck.facts(out["solution"]), False
         if not facts["parsed"] or not facts["statements"]:
             issues = ["The solution is not valid Python."]
         elif drill:
@@ -97,9 +102,14 @@ def exercise(ai, prompt, context, skill_id, label):
         elif codecheck.veto(skill_id, facts):
             issues = ["The task can be solved without " + label + "."]
         else:
-            issues = _issues(ai.complete("asia_practice_check", EXERCISE_CHECK, dict(task=task, reference=out["solution"], target_skill=label)))
-        if not issues:
-            return dict(task=task, solution=out["solution"].strip())
-        if last:
-            return dict(task=task, solution=None)
+            try:
+                said = ai.complete("asia_practice_check", EXERCISE_CHECK, dict(
+                    task=task, reference=out["solution"], target_skill=label, recent_problems=context.get("recent")))
+                issues, repeats = _issues(said), said.get("repeats") is True
+            except (AIUnavailable, KeyError, ValueError, TypeError, AttributeError):
+                return dict(task=task, solution=None, repeats=False)
+        if last or not issues and not repeats:
+            return dict(task=task, solution=None if issues else out["solution"].strip(), repeats=repeats)
+        if repeats:
+            issues = issues + ["This is an earlier problem with other names. Use a different shape of data and a different operation."]
         out = ai.complete("asia_practice", prompt, dict(context, previous_draft=out, issues=issues))

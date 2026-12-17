@@ -246,3 +246,124 @@ def test_feedback_is_there_while_the_next_exercise_is_still_being_written(ai, mo
     while c.get("/state").json()["preparing"] and time.monotonic() < stop:
         threading.Event().wait(0.02)
     assert sql("SELECT COUNT(*) FROM prepared") == [(2,)] and c.get("/state").json()["preparing"] is False
+
+
+def test_the_lesson_is_about_the_skill_the_plan_starts_with(planned_ai, monkeypatch):
+    """The first decision is made before there is a plan. A lesson chosen then must not stay when the plan changes the target."""
+    def recursion_fails(context):
+        out = demo_provider.asia_assess(context)
+        if "Recursion" in out["observations"]:
+            out["observations"]["Recursion"].update(result="gap")
+        return out
+    steps = demo_provider.DEFAULTS["asia_plan_write"]
+    use(monkeypatch, DemoProvider({"asia_assess": recursion_fails, "asia_plan_write": lambda ctx: (
+        lambda out: dict(out, steps=sorted(out["steps"], key=lambda s: s["skill"] != "Iteration and indexing")))(steps(ctx))}))
+    s = entrance(client())
+    assert s["why"]["skill_id"] == "py.iteration" and s["lesson"] is None and "lesson" not in s["why"]["detail"]
+
+
+def test_a_renamed_copy_of_an_earlier_exercise_is_no_new_evidence(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
+    fake = use(monkeypatch, DemoProvider({"asia_practice": lambda ctx: dict(demo_provider.asia_practice(ctx), solution=anything(7)),
+                                          "asia_practice_check": {"own": "", "repeats": True, "ok": True, "issues": []}}))
+    c = client()
+    before = numbers(send(c, ENTRANCE[0]).json())
+    asked = [ctx for p, ctx in fake.calls if p == "asia_practice"]
+    assert len(asked) == 2 and "other names" in asked[1]["issues"][0] and fake.calls[2][1]["recent_problems"]
+    s = send(c, anything(1)).json()
+    assert s["history"][1]["condition"] == "independent_repeat" and numbers(s) == before
+
+
+@pytest.mark.parametrize("reply", [{"own": "", "ok": True}, {"ok": False, "issues": [{"issue": "x"}]}])
+def test_a_useless_reply_from_the_exercise_check_does_not_stop_practice(ai, monkeypatch, reply):
+    diagnostic(monkeypatch, 1)
+    use(monkeypatch, DemoProvider({"asia_practice": lambda ctx: dict(demo_provider.asia_practice(ctx), solution=anything(7)), "asia_practice_check": reply}))
+    s = send(client(), ENTRANCE[0]).json()
+    assert s["practice_pending"] is False and s["prompt"]
+
+
+def test_the_same_syntax_slip_again_is_taught(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
+    c = client()
+    s = send(c, "def f(x) return 1").json()
+    assert s["kind"] == "notation_drill" and s["lesson"] is None
+    for n in range(4):
+        s = send(c, "def f%d(x) return 1" % n).json()
+        if s["kind"] == "notation_drill":
+            break
+    assert s["kind"] == "notation_drill" and s["lesson"]["skill"] == "Python syntax"
+
+
+def test_not_knowing_after_a_hint_is_still_taught_and_not_for_ever(ai):
+    c = client()
+    skill = entrance(c)["why"]["skill_id"]
+    s = send(c, wrong(1), assisted=True).json()
+    taught_, asked = [], 0
+    while s["why"]["skill_id"] != skill and asked < 4:
+        s, asked = send(c, anything(60 + asked)).json(), asked + 1
+    for _ in range(3):
+        target = s["why"]["skill_id"]
+        s = c.post("/answer", json={"turn": s["turn"], "plan": "", "code": "", "skip": True}).json()
+        taught_.append(s["why"]["rule"] == "lesson" and s["why"]["skill_id"] == target and s["lesson"] is not None)
+    assert taught_ == [True, True, False]
+
+
+def test_fixing_a_drill_by_deleting_its_construct_is_not_called_right(ai, monkeypatch):
+    diagnostic(monkeypatch, 1)
+    c = client()
+    send(c, "def f(x) return 1")
+    send(c, "def g(x) return 1", plan="")
+    s = c.post("/revise", json={"turn": 1, "code": "x = 1\n"}).json()
+    assert s["history"][1]["beside"]["revisions"][0]["observations"]["Python syntax"]["result"] == "unknown"
+
+
+def test_what_another_release_left_behind_is_not_attached_to_a_new_record(ai, monkeypatch):
+    """A release without these tables resets only its own: old lessons, solutions and revisions stay under the same numbers."""
+    use(monkeypatch, DemoProvider({"asia_practice": lambda ctx: dict(demo_provider.asia_practice(ctx), solution=anything(7))}))
+    c, s = taught(monkeypatch)
+    c.post("/revise", json={"turn": 0, "code": "x = 1"})
+    kept = {t: sql("SELECT * FROM " + t) for t in ("prepared", "lessons", "revisions")}
+    assert c.post("/reset", json={"turns": 4}).status_code == 200
+    with asia_tutor.core().transaction() as db:
+        for t, rows in kept.items():
+            for row in rows:
+                db.execute("INSERT INTO %s VALUES (%s)" % (t, ",".join("?" * len(row))), tuple(row))
+    monkeypatch.setattr(asia_tutor, "start_plan", asia_tutor.grade_diagnostic)                          # graded, next exercise not written
+    s = entrance(c)
+    assert s["turn"] == 4 and s["lesson"] is None and s["history"][0]["beside"]["revisions"] == []
+    assert len(kept["lessons"]) == len(kept["prepared"]) == len(kept["revisions"]) == 1
+    with asia_tutor.core().connect() as db:
+        rows = asia_tutor.load(db)
+        assert asia_tutor.linked(db, "prepared", rows) == asia_tutor.linked(db, "lessons", rows) == {}
+
+
+def test_old_successes_do_not_finish_a_step_written_for_newer_gaps(planned_ai):
+    c = client()
+    s = entrance(c)
+    for n in range(2):
+        s = send(c, anything(n)).json()
+    assert s["plan"]["plan"]["steps"][0]["done"] is True
+    rows = [json.loads(b) for (b,) in sql("SELECT body FROM turns ORDER BY turn")]
+    rows[-1]["observations"]["Types and conversion"] = {"result": "gap", "quote": "", "reason": ""}
+    with asia_tutor.core().connect() as db:
+        plan = dict(asia_tutor.stored_plan(db), through=len(rows), id=99)
+        assert asia_tutor.plan_steps(db, plan, rows)[0]["successes"] == 0
+        assert asia_tutor.plan_steps(db, dict(plan, through=len(rows) - 1), rows)[0]["successes"] == 1
+
+
+def test_two_tries_at_once_are_both_kept(ai, monkeypatch):
+    c, s = taught(monkeypatch)
+    c.post("/lesson", json={"turn": 4, "step": "predict"})
+    both = threading.Barrier(2, timeout=20)
+
+    def slow(context):
+        both.wait()
+        return demo_provider.asia_lesson_grade(context)
+    use(monkeypatch, DemoProvider({"asia_lesson_grade": slow}))
+    tabs = [threading.Thread(target=lambda t=t: client().post("/lesson", json={"turn": 4, "step": "check", "text": t})) for t in ("one", "two")]
+    for t in tabs:
+        t.start()
+    for t in tabs:
+        t.join()
+    lesson = c.get("/state").json()["lesson"]
+    assert lesson["stage"] == "result" and {t["code"] for t in lesson["tries"]} == {"one", "two"}
