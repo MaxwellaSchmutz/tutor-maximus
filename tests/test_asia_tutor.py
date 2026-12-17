@@ -63,6 +63,9 @@ def ai(tmp_path, monkeypatch):
     provider = DemoProvider()
     monkeypatch.setattr(asia_tutor, "model", provider)
     monkeypatch.setattr(asia_tutor, "start_plan", graded_only)
+    monkeypatch.setattr(asia_tutor, "look_ahead", lambda turn, row: None)
+    monkeypatch.setattr(asia_tutor, "AT_ONCE", 1)
+    monkeypatch.setattr(asia_tutor.time, "sleep", lambda s: None)
     return provider
 
 
@@ -811,7 +814,7 @@ def test_format_lays_out_valid_python_and_leaves_the_rest_alone(ai):
 # the diagnostic gives nothing away until it is over
 
 def test_the_diagnostic_shows_nothing_about_any_answer_until_all_are_graded(ai, monkeypatch):
-    """Right and wrong answers look the same, and the model is not asked until the last question is in."""
+    """Right and wrong answers look the same."""
     monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
     seen = {}
     for kind in ("right", "wrong"):
@@ -860,19 +863,20 @@ def test_grading_that_stops_half_way_continues_without_grading_again(ai, monkeyp
 
     def fails_on_the_fourth(context):
         asked.append(context["problem"])
-        if len(asked) == 4:
+        if len(asked) in (4, 5, 6):
             raise asia_tutor.AIUnavailable("down")
         return demo_provider.asia_assess(context)
     use(monkeypatch, DemoProvider({"asia_assess": fails_on_the_fourth}))
     with pytest.raises(asia_tutor.AIUnavailable):
         asia_tutor.grade_diagnostic()
     s = c.get("/state").json()
-    assert s["diagnostic"] == "review" and all(r["withheld"] for r in s["history"]) and len(sql("SELECT DISTINCT source_id FROM lm_observations")) == 3
+    assert s["diagnostic"] == "review" and all(r["withheld"] for r in s["history"]) and sql("SELECT turn FROM marks") == [(0,), (1,), (2,)]
+    assert sql("SELECT COUNT(*) FROM lm_observations") == [(0,)]
     asia_tutor.grade_diagnostic()
-    assert asked == [t[1] for t in TASKS[:4]] + [t[1] for t in TASKS[3:]] and c.get("/state").json()["diagnostic"] is None
+    assert asked == [t[1] for t in TASKS[:3]] + [TASKS[3][1]] * 3 + [t[1] for t in TASKS[3:]] and c.get("/state").json()["diagnostic"] is None
     count = sql("SELECT COUNT(*) FROM lm_observations")
     asia_tutor.grade_diagnostic()
-    assert len(asked) == 11 and sql("SELECT COUNT(*) FROM lm_observations") == count
+    assert len(asked) == 13 and sql("SELECT COUNT(*) FROM lm_observations") == count
 
 
 def test_one_answer_the_model_cannot_grade_does_not_block_the_others(ai, monkeypatch):

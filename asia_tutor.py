@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from contextlib import closing
 from typing import Literal, get_args
@@ -32,6 +33,7 @@ MODES = get_args(Mode)
 LEGACY_TASKS = 4                # entrance tasks in the version that did not store task ids
 STEP_SUCCESSES = 2              # counted successes on exercises set for a plan step that finish it
 PLAN_TRIES = 3
+AT_ONCE = 10                    # answers graded or read at the same time
 PLANNED = ("practice", "diagnostic", "none")    # the selector rules a study plan may steer; drills, rechecks and reviews come first
 TITLES = {"notation_drill": "Syntax drill", "independent_check": "Independent check", "delayed_review": "Delayed check",
           "diagnostic": "First check", "prerequisite_check": "Prerequisite check"}
@@ -84,6 +86,7 @@ def connect():
     c.execute("CREATE TABLE IF NOT EXISTS drafts(turn INTEGER PRIMARY KEY, body TEXT NOT NULL, updated REAL NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS hints(id TEXT PRIMARY KEY, turn INTEGER NOT NULL, body TEXT NOT NULL, created REAL NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, created REAL NOT NULL, through INTEGER NOT NULL, status TEXT NOT NULL, stage TEXT NOT NULL, progress TEXT, error TEXT, body TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS marks(turn INTEGER PRIMARY KEY, body TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS plan_notes(turn INTEGER PRIMARY KEY, body TEXT NOT NULL)")
     return c
 
@@ -100,6 +103,7 @@ app=FastAPI()
 local_only=False    # True when started with `python asia_tutor.py`: loopback, no password, so only loopback names are served
 _cores={}
 _building=set()    # database files whose plan is being built by a thread of this process
+_steps={}          # one lock per model step on one answer, so that two threads never pay for the same step
 
 @app.middleware("http")
 async def same_site(request:Request,call_next):
@@ -332,24 +336,84 @@ def assess(problem,factors,plan,code,skipped=False,drill=None,unread=False):
     return dict(observations=obs,grader=graders,feedback=feedback,parser_error=error,gap=gap,grader_model=getattr(model,"model",None),rubric_version=RUBRIC_VERSION,
         diagnosis=explain.diagnose({d:obs[f]["result"] for d,f in (("conceptual",ALGORITHM),("notation",SYNTAX)) if f in obs},"code"))
 
-def grade_diagnostic(ask=lambda call,*args:call(*args),save=lambda stage,progress:None):
-    """Grade the saved diagnostic answers in order, then choose what comes next. Each grade is saved, so a retry continues after it."""
-    db=core()
-    with db.connect() as c: rows=load(c)
-    for turn,row in enumerate(rows):
-        if not row.get("ungraded"): continue
-        save("grade","%d of %d"%(turn+1,len(rows)))
-        factors=[FACTORS[i] for i in TASKS[int(row["task_id"].split(":")[1])][2]]
-        answer=(row["problem"],factors,row["plan"],row["code"],row["skipped"])
-        try: marks=ask(assess,*answer)
+def ask(call,*args):
+    for attempt in range(1,PLAN_TRIES+1):
+        try: return call(*args)
+        except FAILED:
+            if attempt==PLAN_TRIES: raise
+            time.sleep(2*attempt)
+
+def once(table,turn,row,work):
+    """One model step on one saved answer: the stored result, or work() stored for next time."""
+    db,made=core(),row.get("created")
+    with _lock: step=_steps.setdefault((str(DB),table,turn,made),threading.Lock())
+    with step:
+        with db.connect() as c: kept=c.execute("SELECT body FROM %s WHERE turn=?"%table,(turn,)).fetchone()
+        if kept: return json.loads(kept[0])
+        out=work()
+        with db.transaction() as c:
+            now=c.execute("SELECT body FROM turns WHERE turn=?",(turn,)).fetchone()
+            # The record may have been reset meanwhile: the result then belongs to no saved answer.
+            if now and json.loads(now[0]).get("created")==made: c.execute("INSERT OR REPLACE INTO %s VALUES (?,?)"%table,(turn,json.dumps(out)))
+        return out
+
+def marks_of(turn,row):
+    """The grades of one diagnostic answer. They are kept apart from the answer until all ten can be released."""
+    answer=(row["problem"],[FACTORS[i] for i in TASKS[int(row["task_id"].split(":")[1])][2]],row["plan"],row["code"],row["skipped"])
+    def work():
+        try: return ask(assess,*answer)
         except FAILED as e:
             if isinstance(e,AIUnavailable) and not isinstance(e,AIUnusable): raise       # an outage: continue later from here
-            marks=assess(*answer,unread=True)       # one answer must not block the other nine
-        row.update(marks)
-        del row["ungraded"]
+            return assess(*answer,unread=True)      # one answer must not block the other nine
+    return once("marks",turn,row,work)
+
+def note_of(turn,row):
+    return once("plan_notes",turn,row,lambda:ask(python_plan.read,model.thorough(),row))
+
+def look_ahead(turn,row):
+    """Grade and read a diagnostic answer while the next question is being answered. The planning thread does whatever fails here."""
+    def work():
+        try: note_of(turn,dict(row,**marks_of(turn,row)))
+        except Exception: logging.getLogger(__name__).warning("Answer %d was not read ahead",turn+1,exc_info=True)
+    threading.Thread(target=work,daemon=True).start()
+
+def each(work,rows,progress):
+    """Run work(turn,row) for every row, several at a time, and return the results in order. What finished before a failure is stored."""
+    out,failed,todo,lock=[None]*len(rows),[],deque(enumerate(rows)),threading.Lock()
+    count=0
+    progress("0 of %d"%len(rows))
+    def worker():
+        nonlocal count
+        while not failed:
+            try: turn,row=todo.popleft()
+            except IndexError: return
+            try:
+                out[turn]=work(turn,row)
+                with lock:
+                    count+=1
+                    progress("%d of %d"%(count,len(rows)))
+            except Exception as e: failed.append(e)
+    threads=[threading.Thread(target=worker,daemon=True) for _ in range(min(AT_ONCE,len(rows)))]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    if failed: raise failed[0]
+    return out
+
+def grade_diagnostic(save=lambda stage,progress:None):
+    """Grade the saved diagnostic answers, then release all grades at once and choose what comes next."""
+    db=core()
+    with db.connect() as c: rows=load(c)
+    if any(r.get("ungraded") for r in rows):
+        marks=each(lambda turn,row:marks_of(turn,row) if row.get("ungraded") else None,rows,lambda done:save("grade",done))
         with db.transaction() as c:
-            record_turn(c,turn,row,row["task_id"])
-            c.execute("UPDATE turns SET body=? WHERE turn=?",(json.dumps(row),turn))
+            # In question order: each ledger row stores the estimate as it stood before it.
+            for turn,row in enumerate(rows):
+                if not row.get("ungraded"): continue
+                row.update(marks[turn])
+                del row["ungraded"]
+                record_turn(c,turn,row,row["task_id"])
+                c.execute("UPDATE turns SET body=? WHERE turn=?",(json.dumps(row),turn))
+            c.execute("DELETE FROM marks")
     if rows and rows[-1].get("kind")=="entrance" and not rows[-1]["why"]:
         with db.transaction() as c:
             row=rows[-1]
@@ -475,26 +539,13 @@ def build_plan():
         with db.transaction() as c:
             c.execute("UPDATE plans SET stage=?,progress=?,status=?,body=? WHERE id=?",(stage,progress,status,json.dumps(body),plan["id"]))
 
-    def ask(call,*args):
-        for attempt in range(1,PLAN_TRIES+1):
-            try: return call(*args)
-            except FAILED:
-                if attempt==PLAN_TRIES: raise
-                time.sleep(2*attempt)
-
-    grade_diagnostic(ask,save)
+    grade_diagnostic(save)
     with db.connect() as c:
         rows=load(c)[:plan["through"]]
         estimates=learner_model.estimate_all([o for o in ledger.observations(c,COURSE_ID) if int(o.source_id)<plan["through"]],time.time())
-    notes=[]
-    for turn,row in enumerate(rows):
-        save("read","%d of %d"%(turn+1,len(rows)))
-        with db.connect() as c: kept=c.execute("SELECT body FROM plan_notes WHERE turn=?",(turn,)).fetchone()
-        note=json.loads(kept[0]) if kept else ask(python_plan.read,ai,row)
-        if not kept:
-            with db.transaction() as c: c.execute("INSERT INTO plan_notes VALUES (?,?)",(turn,json.dumps(note)))
-        notes.append(dict(note,turn=turn,problem=row["problem"],condition=row.get("condition") or ("assisted" if row["assisted"] else "independent_unfamiliar"),
-            results={f:o["result"] for f,o in row["observations"].items()}))
+    notes=[dict(note,turn=turn,problem=row["problem"],condition=row.get("condition") or ("assisted" if row["assisted"] else "independent_unfamiliar"),
+        results={f:o["result"] for f,o in row["observations"].items()})
+        for turn,(row,note) in enumerate(zip(rows,each(note_of,rows,lambda done:save("read",done))))]
     evidence=dict(notes=notes,estimates={f:dict(range=v["range_text"],independent_observations=v["n_effective"],not_counted=v["not_counted"])
         for f,v in posterior(estimates,time.time()).items()})
     if "map" not in body:
@@ -667,7 +718,7 @@ def answer(a:Answer):
     asked=s["diagnostic"]=="questions"
     mode="independent" if asked else a.mode
     save_draft(a.turn,plan=a.plan,code=a.code,assisted=a.assisted,mode=mode)
-    # A diagnostic answer is only saved. All of them are graded together, by the planning thread, after the last question.
+    # A diagnostic answer is only saved. It is graded in the background, and no grade is released before all ten are in.
     marks=dict(ungraded=True,observations={},feedback="",parser_error=None)
     if not asked:
         try: marks=assess(s["prompt"],s["factors"],a.plan,a.code,drill=(s["why"].get("detail") or {}) if s["kind"]=="notation_drill" else None)
@@ -695,7 +746,8 @@ def answer(a:Answer):
             c.execute("INSERT INTO turns VALUES (?,?)",(a.turn,json.dumps(row)))
     except sqlite3.IntegrityError:raise HTTPException(409,"Already saved. Reload to resume.")
     if not asked: try_prepare()
-    elif not row["why"]: start_plan()      # that was the last question
+    elif row["why"]: look_ahead(a.turn,row)
+    else: start_plan()      # that was the last question
     return snapshot()
 
 @app.post("/reset")
@@ -708,7 +760,7 @@ def reset(r:Reset):
         if str(DB) in _building: raise HTTPException(409,"The study plan is being built. Nothing was erased.")
         copy=DB.with_name("%s-before-reset-%d%s"%(DB.stem,time.time(),DB.suffix))
         with closing(sqlite3.connect(DB)) as old,closing(sqlite3.connect(copy)) as new: old.backup(new)
-        for table in ("turns","drafts","hints","plans","plan_notes","lm_events","lm_observations"): c.execute("DELETE FROM "+table)
+        for table in ("turns","drafts","hints","plans","marks","plan_notes","lm_events","lm_observations"): c.execute("DELETE FROM "+table)
     return dict(erased=n,copy=copy.name)
 
 if __name__=="__main__":

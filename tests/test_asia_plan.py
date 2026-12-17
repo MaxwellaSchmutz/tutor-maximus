@@ -24,6 +24,9 @@ def ai(tmp_path, monkeypatch):
     class Now(threading.Thread):
         def start(self):
             self.run()
+
+        def join(self, timeout=None):
+            pass
     monkeypatch.setattr(asia_tutor.threading, "Thread", Now)
     return use(monkeypatch, DemoProvider())
 
@@ -50,6 +53,8 @@ def test_the_page_can_show_which_stage_is_running(ai, monkeypatch):
     def watched(name):
         def call(context):
             view = c.get("/plan").json()
+            if view["status"] == "none":                # read ahead, while the questions are still being answered
+                return demo_provider.DEFAULTS[name](context)
             active = [x for x in view["stages"] if x["state"] == "active"]
             assert view["status"] == "building" and len(active) == 1
             seen.append((active[0]["id"], active[0]["progress"]))
@@ -59,7 +64,7 @@ def test_the_page_can_show_which_stage_is_running(ai, monkeypatch):
     use(monkeypatch, DemoProvider({n: watched(n) for n in names}))
     c = client()
     entrance(c)
-    assert seen == [("grade", f"{n} of 10") for n in range(1, 11)] + [("read", f"{n} of 10") for n in range(1, 11)] + [("map", None), ("causes", None), ("write", None), ("check", "round 1"), ("exercise", None)]
+    assert seen == [("grade", "9 of 10"), ("read", "9 of 10"), ("map", None), ("causes", None), ("write", None), ("check", "round 1"), ("exercise", None)]
 
 
 def test_a_failed_stage_keeps_what_was_finished_and_continues_from_there(ai, monkeypatch):
@@ -83,6 +88,59 @@ def test_a_failed_grade_is_retried_from_the_answer_it_stopped_at(ai, monkeypatch
     assert all(r["withheld"] for r in s["history"]) and c.post("/practice").status_code == 409
     fake.fail.clear()
     assert c.post("/plan").json()["status"] == "ready" and c.get("/state").json()["diagnostic"] is None
+
+
+def test_answers_are_graded_and_read_while_the_next_ones_are_written_and_nothing_shows(ai):
+    c = client()
+    before = c.get("/state").json()
+    for n in range(1, len(TASKS)):
+        s = entrance(c, n)
+        assert (count(ai, "asia_assess"), count(ai, READS)) == (n, n)
+        assert s["skills"] == before["skills"] and s["plan"] == before["plan"] | {"new_answers": n} and c.get("/explain").json() == {"sealed": True}
+        assert all(r["withheld"] and not r["feedback"] and not r["observations"] for r in s["history"])
+    assert sql("SELECT COUNT(*) FROM lm_observations") == [(0,)]
+    s = entrance(c)
+    assert s["plan"]["status"] == "ready" and (count(ai, "asia_assess"), count(ai, READS)) == (10, 10)
+    assert sql("SELECT COUNT(*) FROM marks") == [(0,)]
+
+
+def test_reading_ahead_that_fails_is_made_up_for_after_the_last_question(ai, monkeypatch):
+    fake = use(monkeypatch, DemoProvider(fail={"asia_assess"}))
+    c = client()
+    assert entrance(c, 9)["turn"] == 9                                        # an outage is not the learner's problem
+    fake.fail.clear()
+    assert entrance(c)["plan"]["status"] == "ready" and count(fake, READS) == 10
+
+
+def test_a_result_for_an_answer_that_was_erased_is_dropped(ai, monkeypatch):
+    c = client()
+
+    def reset_meanwhile(context):
+        assert c.post("/reset", json={"turns": 1}).status_code == 200
+        return demo_provider.asia_assess(context)
+    use(monkeypatch, DemoProvider({"asia_assess": reset_meanwhile}))
+    assert entrance(c, 1)["turn"] == 0
+    assert sql("SELECT COUNT(*) FROM marks") == sql("SELECT COUNT(*) FROM plan_notes") == [(0,)]
+
+
+def test_real_threads_work_at_the_same_time_and_never_ask_twice(tmp_path, monkeypatch):
+    """Ten answers at once: grades land in question order and no step is paid for twice."""
+    monkeypatch.setattr(asia_tutor, "DB", tmp_path / "asia_tutor.sqlite3")
+    together = threading.Barrier(10, timeout=20)
+
+    def all_at_once(context):
+        together.wait()                         # passes only if all ten are being read at the same time
+        return demo_provider.DEFAULTS[READS](context)
+    fake = use(monkeypatch, DemoProvider({READS: all_at_once}))
+    c = client()
+    entrance(c)
+    for _ in range(600):
+        if c.get("/plan").json()["status"] != "building":
+            break
+        threading.Event().wait(0.05)
+    assert c.get("/state").json()["plan"]["status"] == "ready" and (count(fake, "asia_assess"), count(fake, READS)) == (10, 10)
+    order = [int(r[0]) for r in sql("SELECT source_id FROM lm_observations ORDER BY rowid")]
+    assert order == sorted(order) and len(set(order)) == 10
 
 
 def test_a_server_that_stopped_right_after_the_last_answer_still_grades_and_plans(ai, monkeypatch):

@@ -583,8 +583,8 @@ def scenario_b(w, r):
     held = state["history"][0]
     r.step("Submit a sound plan and Python that does not parse", "POST /answer {turn: 0, plan, code}", plan=PLAN, code_first_line=BROKEN.splitlines()[0],
            shown={k: held[k] for k in ("withheld", "feedback", "observations", "parser_error")}, next_question=state["title"])
-    r.check("no feedback of any kind: the answer is saved, not graded, and no estimate moves", held["withheld"] is True and not held["feedback"] and not held["observations"]
-            and held["parser_error"] is None and state["skills"] == start["skills"] and not any(p == "asia_assess" for p, _ in w.asia_ai.calls), held)
+    r.check("no feedback of any kind: the answer is saved and no estimate moves", held["withheld"] is True and not held["feedback"] and not held["observations"]
+            and held["parser_error"] is None and state["skills"] == start["skills"], held)
     r.check("the diagnostic goes straight on to its second question", (state["kind"], state["task_id"], state["entrance"]) == ("entrance", "task:1", 10), state["task_id"])
     replay = w.py("POST", "/answer", {"turn": 0, "plan": PLAN, "code": BROKEN, "mode": "independent"}, expect=409)
     again = w.py("GET", "/state")
@@ -609,7 +609,7 @@ def scenario_b(w, r):
     r.check("the plan starts from the difficulty that came back: Python syntax, in answers 1 and 10", plan["causes"][0]["skill"] == "Python syntax"
             and plan["causes"][0]["turns"] == [0, 9] and plan["steps"][0]["skill"] == "Python syntax", plan["causes"])
     state, row = after, after["history"][0]
-    claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess")
+    claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess" and c["problem"] == start["prompt"])
     r.step("Read the feedback on the first answer, now that the diagnostic is over", "GET /state", parser=row["parser_error"],
            observations={f: o["result"] for f, o in row["observations"].items()}, graders=row["grader"], diagnosis=row["diagnosis"][0]["text"])
     r.check("the parser decides syntax: a gap, graded deterministically, although the fake model claimed success",
