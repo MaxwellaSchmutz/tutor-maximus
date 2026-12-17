@@ -17,7 +17,6 @@ import fitz
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import Response
 from PIL import Image, UnidentifiedImageError
-from .materials_state import taint_active
 
 from .ai import AIUnavailable, literal_vision
 from .db import dumps, uid
@@ -143,7 +142,6 @@ class ContextUploads:
                 raise HTTPException(413,'This class has a 5 GB total context limit, including uploads in progress.')
             c.execute('INSERT INTO context_uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                       (upload_id,course_id,name,size,role,0,'uploading','uploading',0,None,0,'','',path,now,now))
-            if role!='key':taint_active(c,course_id,now)
             if event_id:c.execute('INSERT INTO context_create_events VALUES (?,?,?,?)',(course_id,event_id,fingerprint,upload_id))
         return self.public(self.row(course_id,upload_id))
 
@@ -164,7 +162,6 @@ class ContextUploads:
                 raise HTTPException(409,'Finish or cancel this upload before setting it aside.')
             if deferred:
                 c.execute('INSERT OR IGNORE INTO context_deferred VALUES (?,?)',(upload_id,now))
-                if row['role']!='key':taint_active(c,course_id,now)
             else:c.execute('DELETE FROM context_deferred WHERE upload_id=?',(upload_id,))
             if row['source_id']:
                 c.execute("UPDATE course_sources SET metadata=json_set(metadata,'$.deferred',json(?)) WHERE id=? AND course_id=?",('true' if deferred else 'false',row['source_id'],course_id))

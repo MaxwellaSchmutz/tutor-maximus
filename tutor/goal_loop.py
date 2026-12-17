@@ -5,7 +5,6 @@ when to repair, return, test transfer, stop, advance, or schedule retention.
 """
 import json
 import time
-from .materials_state import incomplete_materials
 import re
 import math
 from copy import deepcopy
@@ -178,12 +177,16 @@ class GoalLoop:
             plan.append(deepcopy(selected))
         return plan
 
+    def not_compared(self,a):
+        """Sources the current pack could not be compared with: a note on its evidence."""
+        return ((self.study.pack(a) or {}).get('reservation_check') or {}).get('not_compared') or []
+
     def exam_observe(self,c,a,s,q,v,correct,independent,r,rechecking=False):
         """An exam task informs the model without claiming untested goal coverage."""
         gid=q['performance_goal_id'];outcome='uncertain' if v['uncertain'] else 'correct' if correct else 'needs_work'
         conf=c.execute('SELECT value FROM goal_confidence WHERE attempt_id=?',(r['id'],)).fetchone()
         c.execute('INSERT OR IGNORE INTO goal_observations VALUES (?,?,?,?,?,?,?,?,?,?)',(r['id'],gid,'exam',int(independent),outcome,conf[0] if conf else None,'[]',q['prompt'][:1000],'unresolved' if v['uncertain'] else 'provisional AI exam assessment',r['created']))
-        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent,helps=[],homework=False,grader_model=getattr(self.ai,'model',None))
+        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent,helps=[],homework=False,grader_model=getattr(self.ai,'model',None),not_compared=self.not_compared(a))
         if rechecking:
             c.execute('UPDATE goal_observations SET outcome=?,independent=0,assessment_uncertainty=? WHERE attempt_id=?',(outcome,'rechecked; provisional',r['id']))
             math_evidence.void(c,'goal_observation',r['id'],'rechecked; the first assessment no longer counts')
@@ -576,8 +579,6 @@ For probe: give a focused question distinguishing the candidate causes, without 
 
     def observe(self,c,a,s,q,v,correct,independent,r,rechecking=False):
         lp=s['loop'];gid=lp['goal_id'];phase=q.get('goal_phase',lp['question_phase']);now=time.time()
-        incomplete=bool(incomplete_materials(c,a['course_id'])) or bool(s.get('incomplete_material_generation')) or q['id'] in s.get('incomplete_material_question_ids',[])
-        if incomplete:independent=False
         outcome='uncertain' if v['uncertain'] else 'correct' if correct else 'needs_work'
         confidence=c.execute('SELECT value FROM goal_confidence WHERE attempt_id=?',(r['id'],)).fetchone()
         helps=[{**dict(x),'content':json.loads(x['body'] or '{}')} for x in c.execute('SELECT h.kind,h.level,h.created,b.body FROM goal_assistance h LEFT JOIN goal_help_content b ON b.assistance_id=h.id WHERE h.session_id=? AND h.question_id=? ORDER BY h.created',(a['id'],q['id']))]
@@ -586,7 +587,7 @@ For probe: give a focused question distinguishing the candidate causes, without 
         c.execute('INSERT OR IGNORE INTO goal_observations VALUES (?,?,?,?,?,?,?,?,?,?)',(r['id'],gid,phase,int(independent),outcome,confidence[0] if confidence else None,dumps(helps),q.get('variation',''),
             'unresolved' if v['uncertain'] else 'provisional AI assessment',r['created']))
         # Same transaction as the row above; a repeated attempt id adds nothing.
-        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent and not lp.get('homework'),helps=helps,homework=lp.get('homework'),grader_model=getattr(self.ai,'model',None))
+        math_evidence.record_goal_observation(c,course_id=a['course_id'],goal_id=gid,attempt=r,question=q,verdict=v,independent=independent and not lp.get('homework'),helps=helps,homework=lp.get('homework'),grader_model=getattr(self.ai,'model',None),not_compared=self.not_compared(a))
         if rechecking:
             math_evidence.void(c,'goal_observation',r['id'],'rechecked; the first assessment no longer counts')
             c.execute('UPDATE goal_observations SET outcome=?,independent=0,assessment_uncertainty=? WHERE attempt_id=?',(outcome,'rechecked; provisional',r['id']))
@@ -625,7 +626,7 @@ For probe: give a focused question distinguishing the candidate causes, without 
                 self.save_model(c,gid,model,body,'developing')
                 return self.finish(c,a,s,'homework_complete','Assisted homework work recorded. Independent performance requires a fresh, separate task.')
         # A finite target is frozen before teaching; never add an extra success after this gate.
-        if not incomplete and not lp.get('homework') and (lp['diagnostic_full'] or (lp['near'] and lp['uncued'])):
+        if not lp.get('homework') and (lp['diagnostic_full'] or (lp['near'] and lp['uncued'])):
             body['conclusion']='Independently demonstrated at the frozen course difficulty; ready to advance. Retention remains '+model['retention']+'.'
             c.execute("UPDATE goal_model SET status='ready',retention=?,review_due=?,body=?,updated=? WHERE goal_id=?",(model['retention'],now+DAY,dumps(body),now,gid))
             return self.finish(c,a,s,'advance','The frozen exit condition is met. Further same-session versions are unnecessary.')

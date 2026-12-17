@@ -682,7 +682,7 @@ def scenario_c(w, r):
     r.step("Run the batch preparation", "POST " + base + "/prepare, then GET /api/jobs", status=job["status"],
            stages={name: {k: v for k, v in s.items() if k != "name"} for name, s in stages.items()}, skills_from=job["result"].get("skills_from"))
     r.check("the job runs source maps, course map, validation and practice in order", job["status"] == "done"
-            and list(stages) == ["source_maps", "knowledge_graph", "validate", "practice"] and job["result"].get("skills_from") == "knowledge_graph", list(stages))
+            and list(stages) == ["source_maps", "knowledge_graph", "validate", "skills", "practice"] and job["result"].get("skills_from") == "knowledge_graph", list(stages))
 
     graph = w.get(base + "/knowledge-graph")
     nodes = {n["label"]: n for n in graph["nodes"]}

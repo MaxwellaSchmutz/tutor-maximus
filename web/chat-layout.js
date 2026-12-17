@@ -41,6 +41,15 @@ export function progressIcon(level,thin,label){
  const n=Math.max(0,Math.min(4,Number(level)||0)),name=label||names[n]+(thin?' · thin evidence':'');
  return '<span class="goal-status" data-level="'+n+'"'+(thin?' data-thin':'')+' role="img" aria-label="'+name+'" title="'+name+'">'+(n===4?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l5 4 4-7 4 7 5-4-2 12H5Z"/><path d="M5 22h14"/></svg>':'')+'</span>';
 }
+// Why the application would choose a skill next, in a few words; the full reason is the line's title and in "Why this?".
+const nextWhy={independent_check:'your last success had help',notation_drill:'the idea was right, the written form was not',delayed_review:'a review is due',prerequisite_check:'a later skill depends on it',diagnostic:'not checked yet',practice:'the least certain skill so far'};
+function planSteps(session){
+ const plan=session?.plan,steps=Array.isArray(plan?.steps)?plan.steps.filter(s=>s?.title&&s.status!=='parked'):[],next=session?.next;
+ const states={done:'done',review:'to review'};
+ const list=steps.map(s=>{const current=s.status==='current';return '<li'+(current?' aria-current="step"':'')+'>'+esc(s.title)+(states[s.status]?' <small>'+states[s.status]+'</small>':'')+'</li>';}).join('');
+ const line=next?'<p title="'+esc(next.reason)+'"><strong>Next:</strong> '+esc(next.label)+(nextWhy[next.rule]?', '+nextWhy[next.rule]:'')+'</p>':'';
+ return list||line?'<section class="goal-plan" aria-label="Plan">'+(list?'<ol>'+list+'</ol>':'')+line+'</section>':'';
+}
 export function goalProgress(session,locked){
  const track=session?.progress?.track,waiting=session?.pending?.kind==='plan';
  const heading='<div class="goal-progress-heading"><h2>Progress</h2><span>Since your last goal</span></div>';
@@ -55,7 +64,7 @@ export function goalProgress(session,locked){
  const review=due.length&&session?.status==='active'?'<section class="goal-review" aria-label="Review due"><p><strong>Review due</strong>'+esc(due[0].label)+(due.length>1?' <span>and '+(due.length-1)+' more</span>':'')+'</p><small>A check without help, at least a day after your last one, shows whether it stuck.</small><button type="button" class="chat-small-button" data-start-review="'+esc(due[0].label)+'" '+(locked?'disabled':'')+'>Start review</button></section>':'';
  const parked=session?.plan?.parking_lot||[],problems=Array.isArray(session?.parked_problems)?session.parked_problems:[],canResume=['LEARN','HOMEWORK'].includes(session?.mode)&&session?.status==='active';
  const later=parked.length||problems.length?'<details class="goal-parking"'+(problems.length?' open':'')+'><summary>For later'+(problems.length?' ('+problems.length+' saved '+(problems.length===1?'problem':'problems')+')':'')+'</summary>'+problems.map(p=>'<div class="goal-parked"><p>'+esc(p.problem)+'</p>'+(canResume?'<button type="button" class="chat-small-button" data-resume-parked="'+Number(p.number)+'" aria-label="Resume parked problem '+Number(p.number)+'" '+(locked?'disabled':'')+'>Resume</button>':'')+'</div>').join('')+parked.map(p=>'<p>'+esc(typeof p==='string'?p:p.title||p.topic||'Deferred material')+'</p>').join('')+'</details>':'';
- return '<aside class="chat-progress" aria-label="Learning progress">'+heading+'<p class="chat-goal" title="'+esc(goal)+'">'+esc(goal)+'</p>'+review+'<div class="goal-legend" aria-label="Progress stages">'+legend+'</div>'+(waiting?'<p class="chat-progress-empty" role="status">Updating your goal…</p>':'')+(items.length?'<ol class="goal-topic-list">'+list+'</ol>':'<p class="chat-progress-empty">Your goal’s skills will appear here as the plan is prepared.</p>')+later+'</aside>';
+ return '<aside class="chat-progress" aria-label="Learning progress">'+heading+'<p class="chat-goal" title="'+esc(goal)+'">'+esc(goal)+'</p>'+planSteps(session)+review+'<div class="goal-legend" aria-label="Progress stages">'+legend+'</div>'+(waiting?'<p class="chat-progress-empty" role="status">Updating your goal…</p>':'')+(items.length?'<ol class="goal-topic-list">'+list+'</ol>':'<p class="chat-progress-empty">Your goal’s skills will appear here as the plan is prepared.</p>')+later+'</aside>';
 }
 export function contextReport(session){
  const report=session?.progress?.context_report;

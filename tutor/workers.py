@@ -10,7 +10,6 @@ from learning_reference import Probe, prerequisite_status
 from . import math_evidence
 from .ai import AIUnavailable, literal_vision
 from .db import digest, dumps, uid
-from .materials_state import incomplete_materials
 
 ERRORS = {
     "quantifiers": "Check the order of your quantifiers and the domain of each variable.",
@@ -163,19 +162,11 @@ class Workers:
                 a = self.engine.assignment(attempt["assignment_id"], c=c)
                 fresh = bool(attempt["fresh"] and not attempt["assisted"])
                 exposed = c.execute("SELECT 1 FROM exposure WHERE family=?", (item["family"],)).fetchone()
-                incomplete = bool(incomplete_materials(c,item['course_id']) or a['settings'].get('materials_unavailable_at_start')
-                                  or a['settings'].get('deferred_evidence_tainted'))
-                eligible = int(verified and fresh and not exposed and not a["settings"].get("interrupted") and not incomplete)
-                if incomplete:
-                    verdict['materials_unavailable']=True
-                    notice='Some course materials were unavailable for comparison when this round was presented or graded. This work cannot establish independent mastery.'
-                    verdict['notice']=(verdict.get('notice','')+' '+notice).strip()
+                eligible = int(verified and fresh and not exposed and not a["settings"].get("interrupted"))
                 if verdict["outcome"] == "pending" or not verified:
                     slot_status = "pending"
                 elif correct and eligible:
                     slot_status = "independent_correct"
-                elif correct and incomplete:
-                    slot_status = "correct_unverified"
                 elif attempt["assisted"]:
                     slot_status = "assisted"
                 else:
@@ -190,7 +181,8 @@ class Workers:
                     (attempt["id"], item["course_id"], item["skill_id"], item["family"], item["kind"],
                      "correct" if correct else "needs_work", eligible, now, now+a["settings"]["retention_delay"]))
                 math_evidence.record_legacy(c, course_id=item["course_id"], skill_id=item["skill_id"], attempt_id=attempt["id"],
-                    family=item["family"], verdict=verdict, eligible=eligible, created=now)
+                    family=item["family"], verdict=verdict, eligible=eligible, created=now,
+                    not_compared=a["settings"].get("not_compared") or ())
                 self.record_gap(c, a, attempt, item, correct, eligible, error)
         except AIUnavailable:
             self.store.execute("UPDATE attempts SET status='grade_failed' WHERE id=?", (attempt["id"],))
