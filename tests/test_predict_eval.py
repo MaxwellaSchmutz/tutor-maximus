@@ -12,7 +12,7 @@ from tutor import predict_eval
 from tutor.predict_eval import MIN_SCORED, PREDICTORS, brier, log_loss, replay, report
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ["fixed_half", "running_rate", "last_outcome", "beta", "beta_recency_shadow"]
+NAMES = ["fixed_half", "running_rate", "last_outcome", "beta", "beta_recency_shadow", "bkt_fixed"]
 # The section 3 Observation shape, so the same rows work with learner_model.weight.
 Obs = namedtuple("Obs", "obs_id course_id skill_id dimension facet source source_id family outcome condition phase level "
                  "grader grader_model rubric_version quote reason detail created prior voided void_reason")
@@ -29,7 +29,7 @@ def synthetic(pattern, **kw):
     return [obs(i, {"S": "success", "G": "gap", "U": "unknown"}[ch], **kw) for i, ch in enumerate(pattern)]
 
 
-def test_five_predictors_are_replayed_in_a_fixed_order():
+def test_six_predictors_are_replayed_in_a_fixed_order():
     assert list(PREDICTORS) == NAMES and report([])["predictors"] == NAMES
     row = replay(synthetic("S"))[0]
     assert list(row["q"]) == NAMES and set(row["q"].values()) == {0.5} and row["y"] == 1

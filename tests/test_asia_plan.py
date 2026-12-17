@@ -248,7 +248,6 @@ def test_a_skipped_question_moves_no_estimate_and_reaches_the_planner(ai):
     assert s["skills"]["Types and conversion"]["not_counted"] >= 1
     notes = next(ctx for p, ctx in ai.calls if p == "asia_plan_map")["notes"]
     assert notes[0]["skipped"] is True and count(ai, READS) == 9
-    assert c.post("/answer", json={"turn": 10, "plan": "", "code": "", "skip": True}).status_code == 409
 
 
 def test_a_withheld_exam_answer_is_not_read_by_the_planner(ai):

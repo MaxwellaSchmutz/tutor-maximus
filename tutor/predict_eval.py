@@ -41,6 +41,15 @@ def beta_recency_shadow(history):
     return a / (a + b)
 
 
+def bkt_fixed(history, known=0.5, learn=0.1, slip=0.1, guess=0.1):
+    """Two-state knowledge tracing with stated, unfitted constants (update as in CAHLR/OATutor, MIT). Scored here only."""
+    for y in history:
+        right = known * (1 - slip) + (1 - known) * guess
+        known = known * (1 - slip) / right if y else known * slip / (1 - right)
+        known += (1 - known) * learn
+    return known * (1 - slip) + (1 - known) * guess
+
+
 # name -> function of the earlier counted outcomes (1 success, 0 gap; oldest first) -> P(success)
 PREDICTORS = {
     "fixed_half": fixed_half,
@@ -48,6 +57,7 @@ PREDICTORS = {
     "last_outcome": last_outcome,
     "beta": beta,
     "beta_recency_shadow": beta_recency_shadow,
+    "bkt_fixed": bkt_fixed,
 }
 
 

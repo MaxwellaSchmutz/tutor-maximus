@@ -64,6 +64,7 @@ def ai(tmp_path, monkeypatch):
     monkeypatch.setattr(asia_tutor, "model", provider)
     monkeypatch.setattr(asia_tutor, "start_plan", graded_only)
     monkeypatch.setattr(asia_tutor, "look_ahead", lambda turn, row: None)
+    monkeypatch.setattr(asia_tutor, "prepare_soon", asia_tutor.try_prepare)
     monkeypatch.setattr(asia_tutor, "AT_ONCE", 1)
     monkeypatch.setattr(asia_tutor.time, "sleep", lambda s: None)
     return provider
@@ -504,7 +505,7 @@ def test_legacy_rows_without_new_keys_load_and_backfill_to_the_same_estimates(ai
         assert s["skills"][f]["mean"] == pytest.approx(v["mean"], abs=1e-6)
     assert (s["turn"], s["title"], s["prompt"], s["factors"]) == (5, "Practice · Object state", "Synthetic: define a Counter.", ["Object state", "Algorithm", "Python syntax"])
     assert s["practice_pending"] is False and s["why"]["rule"] == "legacy" and s["entrance_done"] == 4
-    assert [{k: v for k, v in r.items() if k != "turn"} for r in s["history"]] == rows      # old bodies are returned as they were stored
+    assert [{k: v for k, v in r.items() if k not in ("turn", "beside")} for r in s["history"]] == rows      # old bodies are returned as they were stored
     assert [json.loads(r[0]) for r in sql("SELECT body FROM turns ORDER BY turn")] == rows  # and are not rewritten
     stored = sql("SELECT source_id,skill_id,family,condition,level,grader,rubric_version,created FROM lm_observations ORDER BY rowid")
     assert len(stored) == sum(len(r["observations"]) for r in rows) and {r[7] for r in stored} == {None}

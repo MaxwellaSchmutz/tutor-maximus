@@ -462,7 +462,11 @@ class World:
 
     def submit(self, code, plan=PLANS, expect=200, **extra):
         turn = self.py("GET", "/state")["turn"]
-        return self.py("POST", "/answer", {"turn": turn, "plan": plan, "code": code, "mode": "independent", **extra}, expect)
+        out = self.py("POST", "/answer", {"turn": turn, "plan": plan, "code": code, "mode": "independent", **extra}, expect)
+        while expect == 200 and out["preparing"]:       # the next exercise is written in the background
+            time.sleep(0.02)
+            out = self.py("GET", "/state")
+        return out
 
     def planned(self):
         """Wait for the planning agent's thread, as the page does."""

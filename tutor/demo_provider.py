@@ -361,6 +361,22 @@ def asia_practice(context):
                     f"in their original order. An empty list returns []. Example: tidy_{code}([3, None, 5]) returns [3, 5]."}
 
 
+def asia_lesson(context):
+    return {"title": "Keep the items you want", "need": "Without a test inside the loop, every item is kept.",
+            "predict": {"question": "What does [x for x in [1, 0, 2] if x] give?", "answer": "[1, 2], because 0 counts as false."},
+            "explanation": "It gives [1, 2]. The if runs once for each item, and only items that pass it are added. Demo lesson on " + context["skill"] + ".",
+            "example": {"task": "Keep the even numbers.", "code": "def evens(ns):\n    out = []\n    for n in ns:\n        if n % 2 == 0:\n            out.append(n)\n    return out\n",
+                        "steps": ["n is 1: 1 % 2 is 1, so it is not added.", "n is 2: 2 % 2 is 0, so out is [2]."]},
+            "check": {"task": "Keep the words longer than 3 letters.", "starter": "def long_words(words):\n    return [w for w in words if ___]\n",
+                      "solution": "def long_words(words):\n    return [w for w in words if len(w) > 3]\n"}}
+
+
+def asia_lesson_grade(context):
+    good = "len(w) > 3" in str(context.get("answer"))
+    return {"result": "success" if good else "gap", "missing": "" if good else "the test on the length of w",
+            "feedback": "Each word is tested once." if good else "Your version does not test the length yet."}
+
+
 def asia_hint(context):
     error = context.get("parser_error")
     return {"hint": f"Python stopped reading here: {error}. Check that line before anything else." if error
@@ -463,6 +479,10 @@ DEFAULTS = {
     "asia_assess": asia_assess,
     "asia_practice": asia_practice,
     "asia_hint": asia_hint,
+    "asia_practice_check": fixed({"own": "", "ok": True, "issues": []}),
+    "asia_lesson": asia_lesson,
+    "asia_lesson_check": fixed({"ok": True, "issues": []}),
+    "asia_lesson_grade": asia_lesson_grade,
     "asia_plan_read": asia_plan_read,
     "asia_plan_map": asia_plan_map,
     "asia_plan_causes": asia_plan_causes,
