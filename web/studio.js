@@ -34,7 +34,7 @@ async function api(path,body){
  if(!r.ok){const v=await r.json().catch(()=>({}));const err=new Error(typeof v.detail==='string'?v.detail:'The request could not be completed. Retry.');err.status=r.status;throw err;}
  return r.json();
 }
-function math(){if(window.renderMathInElement)window.renderMathInElement($('#app'),{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false},{left:'$',right:'$',display:false}],throwOnError:false,trust:false,strict:'ignore',ignoredClasses:['raw-work']});}
+function math(){if(window.renderMathInElement)window.renderMathInElement($('#app'),{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false},{left:'$',right:'$',display:false}],throwOnError:false,errorColor:'var(--bad)',trust:false,strict:'ignore',ignoredClasses:['raw-work']});}
 function prose(x,cls=''){return `<div class="prose ${cls}">${e(x)}</div>`;}
 function dot(color){return `<i class="state-dot ${e(color)}" aria-hidden="true"></i>`;}
 function shell(body){

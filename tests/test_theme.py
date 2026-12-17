@@ -48,7 +48,7 @@ def test_text_is_readable_on_every_surface(name):
 
 @pytest.mark.parametrize("name", THEMES)
 def test_control_edges_focus_and_dots_are_visible(name):
-    # A hovered control switches its edge to the accent, so --edge is not required on --hover.
+    # --edge is too faint on --hover; test_a_hovered_outline_turns_to_the_accent covers that case.
     pairs = [("edge", on) for on in SURFACES if on not in ("hover", "bubble")]
     pairs += [(ink, on) for ink in ["focus", "accent"] + DOTS for on in SURFACES]
     assert failures(THEMES[name], pairs, 3.0) == []
@@ -60,6 +60,28 @@ def test_sheets_use_roles_not_literal_colours(sheet):
     assert set(re.findall(r"#[0-9a-fA-F]{3,8}\b(?=[;},)\s!])", css)) - ALLOWED_HEX == set()
     assert re.findall(r"\brgba?\(|\bhsla?\(|linear-gradient|:\s*(?:white|black)\b", css) == []
     assert set(re.findall(r"var\(--([\w-]+)", css)) <= set(re.findall(r"--([\w-]+):", THEME + css))
+
+
+@pytest.mark.parametrize("sheet", SHEETS)
+def test_a_hovered_outline_turns_to_the_accent(sheet):
+    css = (WEB / sheet).read_text(encoding="utf-8")
+    rules = [(name.strip(), body) for names, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css) for name in names.split(",")]
+    outlined = {name for name, body in rules if re.search(r"border(?:-color)?:[^;]*var\(--edge\)", body)}
+    for name, body in rules:
+        if ":hover" in name and "background:var(--hover)" in body and name.split(":hover")[0] in outlined:
+            assert "border-color:var(--accent)" in body, name
+
+
+def test_math_errors_use_the_error_colour():
+    for script in ("chat.js", "studio.js"):
+        calls = re.findall(r"renderMathInElement\([^;]*throwOnError:false[^;]*;", (WEB / script).read_text(encoding="utf-8"))
+        assert calls and all("errorColor:'var(--bad)'" in call for call in calls)
+
+
+def test_prose_is_capped_at_a_readable_width():
+    for sheet, name in (("chat.css", ".chat-message-body"), ("studio.css", ".prose")):
+        bodies = re.findall(r"(?<=[}\n])" + re.escape(name) + r"\{([^}]*)\}", (WEB / sheet).read_text(encoding="utf-8"))
+        assert any("max-width:68ch" in body for body in bodies)
 
 
 def test_the_page_loads_the_theme_first_and_the_shell_caches_it():
