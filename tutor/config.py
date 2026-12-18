@@ -31,16 +31,34 @@ LEARNER_NAME = os.environ.get("TUTOR_LEARNER_NAME") or "asia"
 # Unset: the learner name is the password on a loopback service without TUTOR_PASSWORD, and the learner cannot sign in on a protected one.
 LEARNER_PASSWORD = os.environ.get("TUTOR_LEARNER_PASSWORD", "")
 # Optional override: a JSON list of {"name","password","space"}; space is "workspace" or "python".
+# A row may add "courses": the lesson-loop courses the account opens. Without it the space decides.
 ACCOUNTS = os.environ.get("TUTOR_ACCOUNTS", "")
 # Base URL of the Python course service; /python/* is forwarded there. Empty: that course is not running here.
 PYTHON_URL = os.environ.get("PYTHON_TUTOR_URL", "").rstrip("/")
 # Optional secret both services share. When the Python service has it, it answers only requests that carry it.
 GATEWAY_KEY = os.environ.get("TUTOR_GATEWAY_KEY", "")
+# Base URL of the Math 290 lesson-loop service; /course/proofs290/* is forwarded there. Empty: not running here.
+MATH_LOOP_URL = os.environ.get("MATH_LOOP_URL", "").rstrip("/")
 SPACES = ("workspace", "python")
+# Lesson-loop courses served under /course/<id>/. The Python course keeps its own address, /python/.
+LOOPS = {"proofs290": {"title": "Math 290"}}
+SPACE_COURSES = {"python": ("python",), "workspace": ("proofs290",)}
+
+
+def courses_of(account):
+    """The lesson-loop courses an account opens: its own list, else what its space gives."""
+    return tuple(account["courses"]) if "courses" in account else SPACE_COURSES[account["space"]]
+
+
+def loop_url(course_id):
+    return MATH_LOOP_URL if course_id == "proofs290" else ""
 
 
 def accounts():
-    """Name (trimmed, lower case) -> {name, password, space}. Read on each call, so tests can patch the values above."""
+    """Name (trimmed, lower case) -> {name, password, space}. Read on each call, so tests can patch the values above.
+
+    A row of TUTOR_ACCOUNTS that lists its own courses keeps them under "courses"; courses_of() gives the list for any account.
+    """
     import json
     if ACCOUNTS:
         rows = json.loads(ACCOUNTS)
@@ -52,4 +70,6 @@ def accounts():
         name = str(row.get("name", "")).strip()
         if name and row.get("space") in SPACES:
             out[name.lower()] = {"name": name, "password": str(row.get("password") or ""), "space": row["space"]}
+            if isinstance(row.get("courses"), list):
+                out[name.lower()]["courses"] = tuple(c for c in row["courses"] if c == "python" or c in LOOPS)
     return out

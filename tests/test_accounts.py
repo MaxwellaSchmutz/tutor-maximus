@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import loop_engine
 import python_tutor
 from tutor import config
 from tutor.demo_provider import DemoProvider
@@ -327,6 +328,78 @@ def test_the_python_service_can_require_a_shared_gateway_key(app, python, monkey
     monkeypatch.setattr(config, "GATEWAY_KEY", "shared-key")
     assert learner.get("/python/state").status_code == 200
     assert learner.get("/api/home").json()["courses"][0]["status"].startswith("First check")
+
+
+@pytest.fixture
+def mathloop(app, tmp_path, monkeypatch):
+    """The Math 290 lesson course behind the gateway: a second copy of the course program, on its own scratch database."""
+    engine = loop_engine.load("proofs290", tmp_path / "loop" / "proofs290_loop.sqlite3", monkeypatch)
+    monkeypatch.setattr(engine, "model", DemoProvider())
+    monkeypatch.setattr(engine, "gateway", True)
+    monkeypatch.setattr(engine, "look_ahead", lambda turn, row: None)       # nothing is graded in the background here
+    seen = {}
+
+    async def recorded(scope, receive, send):
+        seen.update(path=scope["path"], headers={k.decode(): v.decode() for k, v in scope["headers"]})
+        await engine.app(scope, receive, send)
+    app.state.loop_transports["proofs290"] = httpx.ASGITransport(app=recorded)
+    engine.seen = seen
+    return engine
+
+
+def test_each_account_opens_its_own_lesson_course_and_not_the_other(app, python, mathloop):
+    owner, learner, visitor = signed(app, OWNER), signed(app, LEARNER), TestClient(app, follow_redirects=False)
+    assert owner.get("/course/proofs290").headers["location"] == "/course/proofs290/"
+    page = owner.get("/course/proofs290/")
+    assert page.status_code == 200 and "<h1>Math 290</h1>" in page.text and "Python programming" not in page.text
+    assert "script-src 'self' 'unsafe-inline'" in page.headers["content-security-policy"]
+    sent = mathloop.seen["headers"]
+    assert sent["x-tutor-gateway"] == "1" and sent["x-tutor-user"] == "maxwell" and "cookie" not in sent
+    state = owner.get("/course/proofs290/state")
+    assert (state.json()["turn"], state.json()["entrance"], state.json()["diagnostic"]) == (0, 10, "questions")
+    assert "'unsafe-inline'" not in state.headers["content-security-policy"].split("style-src")[0] and state.headers["cache-control"] == "no-store"
+    said = owner.post("/course/proofs290/answer", json={"turn": 0, "plan": "Check the definition.", "code": "Each input has one output."}).json()
+    assert said["turn"] == 1 and said["history"][0]["withheld"] is True and not said["history"][0]["observations"]
+    # Each course is closed to the other account, and the answer above went to the Math course's own file only.
+    for path in ("/python/", "/python/state"):
+        assert owner.get(path).status_code == 403, path
+    for path in ("/course/proofs290/", "/course/proofs290/state", "/course/proofs290"):
+        assert learner.get(path).status_code == 403, path
+    assert learner.post("/course/proofs290/answer", json={"turn": 1, "plan": "p", "code": "c"}).status_code == 403
+    assert learner.get("/python/state").json()["turn"] == 0 and owner.get("/course/proofs290/state").json()["turn"] == 1
+    assert mathloop.DB != python_tutor.DB and mathloop.DB.name == "proofs290_loop.sqlite3" and mathloop.DB.is_file()
+    # A visitor is sent to the sign-in page, and another site cannot post through the gateway.
+    page = visitor.get("/course/proofs290/", headers={"Accept": "text/html,application/xhtml+xml"})
+    assert page.status_code == 303 and page.headers["location"] == "/"
+    assert visitor.get("/course/proofs290/state").status_code == 401 and visitor.post("/course/proofs290/answer", json={}).status_code == 401
+    mathloop.seen.clear()
+    assert owner.post("/course/proofs290/draft", json={"turn": 1, "plan": "", "code": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert mathloop.seen == {}
+    owner.get("/course/proofs290/state", headers={"X-Tutor-User": "asia", "X-Tutor-Gateway": "0"})
+    assert mathloop.seen["headers"]["x-tutor-user"] == "maxwell" and mathloop.seen["headers"]["x-tutor-gateway"] == "1"
+    assert TestClient(mathloop.app, follow_redirects=False).get("/state").status_code == 303
+
+
+def test_the_owner_sees_the_lesson_course_first_and_the_chat_workspace_under_its_own_name(app, python, mathloop):
+    owner, learner = signed(app, OWNER), signed(app, LEARNER)
+    cards, state = owner.get("/api/home").json()["courses"], owner.get("/course/proofs290/state").json()
+    assert cards[0] == {"id": "proofs290", "title": "Math 290", "kind": "course", "href": "/course/proofs290/",
+                        "status": "First check: 0 of 10 done", "next": state["title"]}
+    older = {c["id"]: c for c in cards[1:]}
+    assert older["math290"]["title"] == "Math 290 · chat workspace" and older["math290"]["href"] == "/workspace?course=math290"
+    assert all(c["kind"] == "workspace" for c in older.values()) and owner.get("/workspace?course=math290").status_code == 200
+    assert learner.get("/api/home").json()["courses"] == [{"id": "python", "title": "Python programming", "kind": "python", "href": "/python/",
+                                                           "status": "First check: 0 of 10 done", "next": learner.get("/python/state").json()["title"]}]
+
+
+def test_the_math_course_service_can_require_the_shared_gateway_key(app, mathloop, monkeypatch):
+    monkeypatch.setattr(mathloop, "gateway_key", "shared-key")
+    owner = signed(app, OWNER)
+    assert owner.get("/course/proofs290/state").status_code == 303      # the app has no key yet
+    assert owner.get("/api/home").json()["courses"][0]["status"] == "This course cannot be reached right now."
+    monkeypatch.setattr(config, "GATEWAY_KEY", "shared-key")
+    assert owner.get("/course/proofs290/state").status_code == 200
+    assert owner.get("/api/home").json()["courses"][0]["status"] == "First check: 0 of 10 done"
 
 
 def run_signin(search):

@@ -97,10 +97,12 @@ def create_app(root=None, ai_override=None):
         finally:
             phone_photos.close_all()
             source_digests.close()
-            if _app.state.python_client:await _app.state.python_client.aclose()
+            for client in [_app.state.python_client, *_app.state.loop_clients.values()]:
+                if client:await client.aclose()
     app = FastAPI(title="Tutor Maximus", docs_url=None, redoc_url=None, openapi_url=None,lifespan=lifespan)
     app.state.store, app.state.engine, app.state.ai = store, engine, ai
     app.state.python_transport = app.state.python_client = None      # a test sets python_transport to reach the Python app in-process
+    app.state.loop_transports, app.state.loop_clients = {}, {}       # the same for the courses under /course/<id>/, by course id
     app.state.study,app.state.sources=study,sources
     app.state.conversation=conversation
     app.state.context_uploads=context_uploads
@@ -209,15 +211,17 @@ def create_app(root=None, ai_override=None):
         if session and (session["expires"] < time.time() or not account or not hmac.compare_digest(session["secret"], session_secret(token, account))):
             session = None
         if session:
-            session = {**session, "name": account["name"], "space": account["space"]}
+            session = {**session, "name": account["name"], "space": account["space"], "courses": config.courses_of(account)}
         request.state.session = session
-        proxied = path == "/python" or path.startswith("/python/")
+        loop = path.split("/")[2] if path.startswith("/course/") else None      # the course id of /course/<id> and /course/<id>/*
+        loop = loop if loop in config.LOOPS else None                           # any other id has no route: 404 for everyone
+        proxied = path == "/python" or path.startswith("/python/") or bool(loop)
         if proxied:
             if not session:
                 if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
                     return RedirectResponse("/", 303)
                 return JSONResponse({"detail": "Sign in to continue."}, 401)
-            if session["space"] != "python":
+            if loop not in session["courses"] if loop else session["space"] != "python":
                 return JSONResponse({"detail": "This course is not part of this account."}, 403)
         if path.startswith(("/api/", "/v1/", "/assessment-imports")) and path not in ("/api/login", "/api/bootstrap"):
             if not session:
@@ -352,13 +356,25 @@ def create_app(root=None, ai_override=None):
         sent = {"x-tutor-gateway": config.GATEWAY_KEY or "1", "x-tutor-user": request.state.session["name"]}
         return {**{n: request.headers[n] for n in names if n in request.headers}, **sent}
 
+    def loop_client(course_id):
+        """One client for a course under /course/<id>/, or None when its service is not configured here."""
+        url, transport = config.loop_url(course_id), app.state.loop_transports.get(course_id)
+        if course_id not in config.LOOPS or not (url or transport):
+            return None
+        if course_id not in app.state.loop_clients:
+            app.state.loop_clients[course_id] = httpx.AsyncClient(base_url=url or "http://" + course_id, transport=transport, timeout=GATEWAY_WAIT)
+        return app.state.loop_clients[course_id]
+
     async def python_card(request):
         from .course_python import SPEC
         card = {"id": SPEC.id, "title": SPEC.title, "kind": "python", "href": "", "status": "This course is not running here.", "next": ""}
-        client = python_client()
+        return await loop_card(request, card, python_client(), "/python/")
+
+    async def loop_card(request, card, client, href):
+        """Fill a course card from the course service's own state."""
         if not client:
             return card
-        card["href"] = "/python/"
+        card["href"] = href
         try:
             reply = await client.get("/state", headers=gateway_headers(request), timeout=15)
             state = reply.json() if reply.status_code == 200 else None
@@ -383,6 +399,11 @@ def create_app(root=None, ai_override=None):
             cards = [{"id": c["id"], "title": c["title"], "kind": "workspace", "href": "/workspace?course=" + quote(c["id"], safe=""),
                       "status": words.get(c["status"], c["status"] or "Ready"), "next": "Continue your session" if c["id"] in active else "Start a session"}
                      for c in store.rows("SELECT id,title,status FROM courses ORDER BY created") if c["id"] != "cs"]
+            # A lesson-loop course that runs here comes first. The older pages of the same subject are then named for what they are.
+            loops = [await loop_card(request, {"id": cid, "title": config.LOOPS[cid]["title"], "kind": "course", "href": "", "status": "", "next": ""},
+                                     loop_client(cid), "/course/" + cid + "/") for cid in session["courses"] if cid in config.LOOPS and loop_client(cid)]
+            if loops:
+                cards = loops + [{**c, "title": c["title"] + " · chat workspace"} for c in cards]
         return {"user": {"name": session["name"]}, "csrf": session["csrf"], "courses": cards}
 
     @app.get("/python")
@@ -392,7 +413,22 @@ def create_app(root=None, ai_override=None):
     @app.api_route("/python/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE"])
     async def python_gateway(path: str, request: Request):
         """Forward to the Python course service. The guard has already required a python-space session and a same-origin request."""
-        client = python_client()
+        return await forward(python_client(), path, request)
+
+    @app.get("/course/{course_id}")
+    def loop_root(course_id: str):
+        if course_id not in config.LOOPS:
+            raise HTTPException(404, "Not found.")
+        return RedirectResponse("/course/" + course_id + "/", 308)
+
+    @app.api_route("/course/{course_id}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE"])
+    async def loop_gateway(course_id: str, path: str, request: Request):
+        """Forward to a lesson-loop course service. The guard has already required a session whose account has this course."""
+        if course_id not in config.LOOPS:
+            raise HTTPException(404, "Not found.")
+        return await forward(loop_client(course_id), path, request)
+
+    async def forward(client, path, request):
         if not client:
             raise HTTPException(503, "This course is not running here.")
         url = quote("/" + path) + ("?" + request.url.query if request.url.query else "")
