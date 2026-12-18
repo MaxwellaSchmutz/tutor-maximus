@@ -6,7 +6,7 @@
   function build(){
     if(document.querySelector('.site-bar'))return;
     var bar=el('header','site-bar'),brand=el('a','site-brand'),img=document.createElement('img'),course=el('span','site-course'),user=el('div','site-user');
-    brand.href='/';img.src=mark;img.alt='';img.width=24;img.height=24;brand.append(img,el('span','','Tutor Maximus'));
+    brand.href='/';brand.setAttribute('aria-label','Tutor Maximus');img.src=mark;img.alt='';img.width=24;img.height=24;brand.append(img,el('span','','Tutor Maximus'));
     function setCourse(title){course.textContent=title||'';course.hidden=!title;}
     setCourse(document.body.dataset.course);
     bar.append(brand,course,user);document.body.prepend(bar);document.body.classList.add('has-bar');
@@ -16,7 +16,7 @@
       window.siteBar.name=me.name;
       var out=el('button','site-button quiet','Sign out');out.type='button';
       out.onclick=function(){out.disabled=true;fetch('/api/logout',{method:'POST',headers:{'x-csrf-token':me.csrf}}).catch(function(){}).then(function(){location.href='/';});};
-      user.append(el('span','site-name',me.name),out);
+      var name=el('span','site-name',me.name);name.title=me.name;user.append(name,out);
     }).catch(function(){});
   }
   if(document.body)build();else document.addEventListener('DOMContentLoaded',build);

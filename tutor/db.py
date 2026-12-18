@@ -80,7 +80,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS ai_calls (id TEXT PRIMARY KEY, purpose TEXT, model TEXT,
               status TEXT, input_tokens INTEGER, output_tokens INTEGER, seconds REAL, created REAL);
             """)
-            for key, value in [("profile", {"name": "Maxwell", "onboarded": False}),
+            for key, value in [("profile", {"name": "", "onboarded": False}),
                                ("owner_secret", secrets.token_hex(32))]:
                 c.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (key, dumps(value)))
             # Interrupted jobs are recoverable, never silently treated as completed.

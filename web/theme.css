@@ -31,9 +31,12 @@ select:disabled,input:disabled,textarea:disabled{opacity:1;color:var(--muted)}
 :root{--bar-h:48px}
 .site-bar{display:flex;align-items:center;gap:14px;height:var(--bar-h);padding:0 18px;box-sizing:border-box;background:var(--surface);border-bottom:1px solid var(--line);color:var(--text);font:500 14px/1.2 Inter,"Segoe UI",Arial,sans-serif;letter-spacing:0}
 .site-bar .site-brand{display:flex;align-items:center;gap:9px;flex-shrink:0;color:var(--text);text-decoration:none;font-weight:650}
-.site-bar .site-course{min-width:0;padding-left:14px;border-left:1px solid var(--line);color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.site-bar .site-user{display:flex;align-items:center;gap:12px;margin-left:auto;flex-shrink:0;color:var(--muted);font-size:13px}
-.site-button{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:9px 18px;border:1px solid var(--accent);border-radius:var(--r-m);background:var(--accent);color:var(--accent-ink);font:600 14px/1.2 Inter,"Segoe UI",Arial,sans-serif;cursor:pointer}
+.site-bar .site-course{flex-shrink:100;min-width:0;padding-left:14px;border-left:1px solid var(--line);color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-bar .site-user{display:flex;align-items:center;gap:12px;margin-left:auto;min-width:0;color:var(--muted);font-size:13px}
+.site-bar .site-name{min-width:0;max-width:24ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Phones: the mark stands for the brand, so the course, the name and Sign out fit. */
+@media(max-width:480px){.site-bar{gap:10px;padding:0 12px}.site-bar .site-brand span{display:none}.site-bar .site-course{padding-left:10px}.site-bar .site-name{max-width:12ch}}
+.site-button{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;min-height:44px;padding:9px 18px;border:1px solid var(--accent);border-radius:var(--r-m);background:var(--accent);color:var(--accent-ink);font:600 14px/1.2 Inter,"Segoe UI",Arial,sans-serif;cursor:pointer}
 .site-button:hover{background:var(--accent-hover)}
 .site-button.quiet{background:transparent;border-color:var(--edge);color:var(--text);font-weight:500}
 .site-button.quiet:hover{background:var(--hover);border-color:var(--accent)}
@@ -47,7 +50,7 @@ select:disabled,input:disabled,textarea:disabled{opacity:1;color:var(--muted)}
 .site-form{display:grid;gap:16px}
 .site-form h1{margin:0}
 .site-form label{display:grid;gap:6px;color:var(--soft);font-size:13px}
-.site-form input{box-sizing:border-box;min-height:42px;padding:9px 12px;border:1px solid var(--edge);border-radius:var(--r-m);background:var(--well);color:var(--text);font:inherit;font-size:15px}
+.site-form input{box-sizing:border-box;min-height:44px;padding:9px 12px;border:1px solid var(--edge);border-radius:var(--r-m);background:var(--well);color:var(--text);font:inherit;font-size:15px}
 .site-error{min-height:1.5em;margin:0;color:var(--bad);font-size:13px}
 .site-note{margin:0;color:var(--muted)}
 .site-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}

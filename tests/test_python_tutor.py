@@ -951,7 +951,7 @@ def test_behind_the_gateway_only_the_gateway_is_answered(ai, monkeypatch):
 def test_the_page_uses_the_shared_theme_and_names_no_one(ai, monkeypatch, tmp_path):
     c = client()
     html = c.get("/").text
-    assert 'href="theme.css"' in html and 'src="shell.js"' in html and '<body data-course="Python">' in html
+    assert 'href="theme.css"' in html and 'src="shell.js"' in html and '<body data-course="Python programming">' in html
     assert ":root{" not in html and "--bg:" not in html                       # colours come from theme.css only
     assert "Asia" not in html and "asia" not in html.replace("'asia-", "")    # the browser storage keys keep their old names
     assert "--accent:" in c.get("/theme.css").text and "<svg" in c.get("/mark.svg").text
