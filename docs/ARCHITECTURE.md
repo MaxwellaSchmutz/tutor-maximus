@@ -1,10 +1,10 @@
 # Architecture
 
-Two FastAPI apps for one learner, sharing a set of course-independent modules. They never share a database file.
+Two FastAPI apps sharing a set of course-independent modules. They never share a database file. The first one signs people in and is the only one a browser talks to.
 
 ```
-web/ (chat UI)                 asia_tutor.html
-tutor/server.py                asia_tutor.py          HTTP, sign-in, sealing
+web/ (chat UI)                 python_tutor.html
+tutor/server.py                python_tutor.py          HTTP, sign-in, sealing
 conversation, study,
 goal_loop, workers, engine                            Math 290 engines (pre-existing)
       math_evidence.py                                adapter: old stores -> ledger
@@ -66,11 +66,43 @@ A course with no spec is built by `POST /api/courses/{id}/prepare` in five stage
 
 Answer keys, learner work and set-aside material are never read by the builder. A build is skipped when its inputs are unchanged.
 
-## Python tutor (`asia_tutor.py`)
+## Sign-in and courses
+
+```mermaid
+flowchart TD
+    V["Visit /"] --> S{Session cookie?}
+    S -- no --> F[Sign-in page: name and password]
+    F -- POST /api/login --> S
+    S -- yes --> H[Your courses: cards from GET /api/home]
+    H -- workspace account --> W["/workspace?course=id: chat, upload, practice"]
+    H -- python account --> P["/python/: Python practice"]
+    W --> O[Sign out: POST /api/logout]
+    P --> O
+    O --> F
+```
+
+```mermaid
+flowchart LR
+    B[Browser] --> C[Caddy, HTTPS]
+    C --> M["tutor/server.py :8765<br>accounts, sessions, course list, workspace API"]
+    M -- "/python/* with X-Tutor-Gateway" --> Y["python_tutor.py :8766<br>Python course"]
+    M --> D1[("workspace.sqlite3<br>grading.sqlite3")]
+    Y --> D2[("asia_tutor.sqlite3")]
+    M -.-> A[DeepSeek]
+    Y -.-> A
+```
+
+- Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database; space `python` is the Python course service. A session row stores the account name; a row without one is signed out.
+- A `python` session gets 403 on the workspace API (`/api/*` except `/api/home`, `/api/me`, `/api/logout`; `/v1/*`; `/assessment-imports*`). A `workspace` session gets 403 on `/python/*`.
+- Gateway: `/python/{path}` is forwarded to `PYTHON_TUTOR_URL` with method, query, body, Host and Origin kept. Only proxied HTML may run inline script; every other page keeps `script-src 'self'`.
+- With `TUTOR_GATEWAY=1` the Python service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. `/health` stays open for the container check and returns no learner data.
+- `web/shell.js` and `web/theme.css` give every page the same header, colours, buttons and cards. The Python service serves its own copies of them from `web/` by relative URL.
+
+## Python tutor (`python_tutor.py`)
 
 | Route | Does |
 |---|---|
-| `GET /state` | current exercise, estimates, draft. Never calls the model; it is the health check. |
+| `GET /state` | current exercise, estimates, draft. Never calls the model. The container check is `GET /health`. |
 | `POST /answer` | diagnostic: saves the answer ungraded. Practice: grades and saves a turn with its ledger rows; the next exercise is written in the background |
 | `POST /lesson` | moves the open lesson on: `predict`, `check`, `close`, or `skip` |
 | `POST /revise`, `GET /solution` | another version of a judged answer, never counted; the worked solution, only after the exercise was answered |
@@ -107,7 +139,7 @@ The plan orders practice only. Syntax drills, unaided rechecks and due reviews s
 
 ## Storage and failure rules
 
-- New tables only (`CREATE TABLE IF NOT EXISTS`); no existing table was altered.
+- New tables only (`CREATE TABLE IF NOT EXISTS`). The one change to an existing table is the added `sessions.account` column.
 - Learner rows are never deleted or rewritten. Corrections are appended events.
 - Every repeatable write is keyed by an event id or turn number; a replay returns the stored result or 409.
 - Provider failure: the Python tutor returns 503 and keeps the draft; the chat stores the request for retry.

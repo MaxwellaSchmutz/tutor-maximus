@@ -1,6 +1,6 @@
 # Tutor Maximus
 
-Two tutors for one learner: a Math 290 proof tutor and an intro Python tutor. Both record graded attempts in an evidence ledger and count only unaided work on new tasks toward a per-skill Beta estimate, which picks the next exercise. A new course can be built from uploaded files.
+One site with a sign-in page and a course list per account. Two tutors sit behind it: a Math 290 proof tutor and an intro Python tutor. Both record graded attempts in an evidence ledger and count only unaided work on new tasks toward a per-skill Beta estimate, which picks the next exercise. A new course can be built from uploaded files.
 
 No learning outcome has been measured and the estimates are uncalibrated. See [what is and isn't validated](docs/RELIABILITY.md).
 
@@ -12,9 +12,11 @@ Python 3.14. Copy `.env.example` to `.env` and set `DEEPSEEK_API_KEY`.
 python -m venv .venv
 .venv/Scripts/Activate.ps1        # Linux/macOS: source .venv/bin/activate
 python -m pip install -r requirements.txt
-python app.py                     # proof tutor, http://127.0.0.1:8765
-python asia_tutor.py              # Python tutor, http://127.0.0.1:8766
+python app.py                     # the site: sign-in, course list, workspace. http://127.0.0.1:8765
+python python_tutor.py            # Python tutor on its own, http://127.0.0.1:8766
 ~~~
+
+With `TUTOR_PASSWORD` empty the site opens without sign-in, on loopback only. With it set, `/` is the sign-in page. Two accounts by default: the owner (`TUTOR_OWNER_NAME`, `TUTOR_PASSWORD`) gets the workspace courses, the learner (`TUTOR_LEARNER_NAME`, `TUTOR_LEARNER_PASSWORD`) gets the Python course. To show the Python course inside the site at `/python/`, set `PYTHON_TUTOR_URL=http://127.0.0.1:8766` for `app.py`. See `.env.example`.
 
 ## Test
 

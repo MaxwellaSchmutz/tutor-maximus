@@ -1,6 +1,6 @@
 # Operations
 
-EC2 checkout: `/opt/tutor/repo`. Compose project `tutor` (`deploy/ec2.yaml`), ports 8765 (proof) and 8766 (Python). State: `/opt/tutor/data` and `/opt/tutor/python-data`. Env files: `/opt/tutor/service.env` and `/opt/tutor/asia.env`. Caddy terminates HTTPS and password-protects `/asia/`.
+EC2 checkout: `/opt/tutor/repo`. Compose project `tutor` (`deploy/ec2.yaml`), ports 8765 (proof) and 8766 (Python). State: `/opt/tutor/data` and `/opt/tutor/python-data`. Env files: `/opt/tutor/service.env` and `/opt/tutor/asia.env`. Caddy terminates HTTPS. Sign-in is done by the app on port 8765, which forwards `/python/*` to the Python service.
 
 ## Release
 
@@ -22,6 +22,32 @@ cd /opt/tutor/repo
 sudo install -m 0644 deploy/tutor-update.service deploy/tutor-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now tutor-update.timer
 ```
+
+## Sign-in release: what changed
+
+- `/` is the sign-in page for everyone. After sign-in it lists that account's courses. The workspace moved to `/workspace`; the Python course is at `/python/`.
+- The app on 8765 forwards `/python/*` to the Python service. `deploy/ec2.yaml` sets `PYTHON_TUTOR_URL` on `math` and `TUTOR_GATEWAY=1` on `python`, and the `python` health check is now `/health`. No file in `/opt/tutor` has to change for the release to work.
+- The program files are now `python_tutor.py` and `python_tutor.html`. Data is untouched: same volumes, same database files (`asia_tutor.sqlite3` keeps its name), same env files. `ASIA_TUTOR_DB` is still read; `PYTHON_TUTOR_DB` is the new name and wins when both are set.
+- Everyone signs in again once: sessions saved before this release carry no account name.
+- Add `TUTOR_LEARNER_PASSWORD=<long random value>` to `/opt/tutor/service.env` before the release reaches the server, then recreate the containers (see Model and env changes). Without it the learner's password is the learner's name.
+- Caddy is not changed by a release. Until the step below is done, `/asia/` still asks for the old basic-auth password and then lands on `/`, and anyone holding that password can still reach the Python service directly by sending an `X-Tutor-Gateway` header.
+
+Apply the new Caddy config by hand (it drops basic auth, sends `/asia` and `/asia/*` to `/`, and no longer serves the `/asia/materials/` file browser):
+
+```sh
+cd /opt/tutor/repo
+sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-sign-in
+sudo cp deploy/Caddyfile.ec2 /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+curl -sI https://tutor.rexmaximus.click/asia/ | head -n 3    # expect 302 and location: /
+```
+
+## Accounts
+
+`/` is the sign-in page. `service.env` sets the accounts: `TUTOR_OWNER_NAME` (default `maxwell`) with `TUTOR_PASSWORD` opens the workspace; `TUTOR_LEARNER_NAME` (default `asia`) with `TUTOR_LEARNER_PASSWORD` opens the Python course. Set `TUTOR_LEARNER_PASSWORD`: when it is missing the password is the learner name. `TUTOR_ACCOUNTS` replaces both with a JSON list of `{"name","password","space"}`, space `workspace` or `python`.
+
+The Python service runs with `TUTOR_GATEWAY=1` and sends every caller that did not come through the app to `/`. `deploy/Caddyfile.ec2` is the matching Caddy config (no basic auth, `/asia` redirects to `/`); the commands to apply it are above.
 
 ## Model and env changes
 
@@ -48,7 +74,7 @@ sudo docker compose -p tutor -f /opt/tutor/repo/deploy/ec2.yaml start
 sudo systemctl start tutor-update.timer
 ```
 
-To give the Python tutor to someone from question 1, send `POST /asia/reset` with `{"turns": n}`, where n is the number of saved answers. The old file stays in `python-data` as `asia_tutor-before-reset-<time>.sqlite3`.
+To give the Python tutor to someone from question 1, sign in as the learner and send `POST /python/reset` with `{"turns": n}`, where n is the number of saved answers. The old file stays in `python-data` as `asia_tutor-before-reset-<time>.sqlite3`.
 
 Restore (containers and timer stopped):
 
