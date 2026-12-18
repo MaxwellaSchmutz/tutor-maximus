@@ -9,6 +9,7 @@ services:
       TUTOR_DATA_DIR: /app/data
       TUTOR_PASSWORD: ${TUTOR_PASSWORD:?Set a strong TUTOR_PASSWORD in .env for container access}
       PYTHON_TUTOR_URL: http://python:8766
+      MATH_LOOP_URL: http://mathloop:8767
     depends_on: [python]
     ports:
       - "127.0.0.1:8765:8765"
@@ -35,6 +36,25 @@ services:
       - python-data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=4)"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+  # Math 290 as a lesson loop: the same program for another course. Its database file is its own, on the tutor service's volume.
+  mathloop:
+    build: .
+    command: ["uvicorn", "python_tutor:app", "--host", "0.0.0.0", "--port", "8767"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TUTOR_GATEWAY: "1"
+      TUTOR_DATA_DIR: /app/data
+      TUTOR_COURSE: proofs290
+      TUTOR_COURSE_DB: /app/data/proofs290_loop.sqlite3
+    volumes:
+      - tutor-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/health', timeout=4)"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 1g

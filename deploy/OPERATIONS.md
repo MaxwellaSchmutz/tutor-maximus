@@ -47,6 +47,12 @@ curl -sI https://tutor.rexmaximus.click/asia/ | head -n 3    # expect 302 and lo
 
 `/` is the sign-in page. `service.env` sets the accounts: `TUTOR_OWNER_NAME` (default `maxwell`) with `TUTOR_PASSWORD` opens the workspace; `TUTOR_LEARNER_NAME` (default `asia`) with `TUTOR_LEARNER_PASSWORD` opens the Python course. Without `TUTOR_LEARNER_PASSWORD` the learner cannot sign in. `TUTOR_ACCOUNTS` replaces both with a JSON list of `{"name","password","space"}`, space `workspace` or `python`. Wrong passwords are counted per caller address and name, ten a minute.
 
+A `TUTOR_ACCOUNTS` row may add `"courses"`, a list of lesson-loop courses (`python`, `proofs290`); without it a `workspace` account gets `proofs290` and a `python` account gets `python`.
+
+## Math 290 lesson loop
+
+Service `mathloop` in `deploy/ec2.yaml`, port 8767: the Python course's program started with `TUTOR_COURSE=proofs290`. The app on 8765 forwards `/course/proofs290/*` to it (`MATH_LOOP_URL` on `math`) for accounts that have the course; the owner's list shows it first and the older pages as "chat workspace". It reads `/opt/tutor/service.env` (model key, and `TUTOR_GATEWAY_KEY` if set) and writes one new file, `/opt/tutor/data/proofs290_loop.sqlite3`, and its `proofs290_loop-before-reset-<time>.sqlite3` copies. It never opens `workspace.sqlite3`, `grading.sqlite3` or `asia_tutor.sqlite3` and refuses to start if `TUTOR_COURSE_DB` names one of them. `math` does not depend on it: if it is down, only that course is unavailable. `scripts/backup.py /opt/tutor/data ...` copies its file with the others. To start it over: sign in as the owner and `POST /course/proofs290/reset` with `{"turns": n}`. Proofs are graded by the model alone; the estimates are for planning practice and are not calibrated.
+
 The Python service runs with `TUTOR_GATEWAY=1` and sends every caller that did not come through the app to `/`. `deploy/Caddyfile.ec2` is the matching Caddy config (no basic auth, `/asia` redirects to `/`); the commands to apply it are above.
 
 ## Model and env changes

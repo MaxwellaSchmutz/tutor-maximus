@@ -5,6 +5,7 @@ services:
     env_file: /opt/tutor/service.env
     environment:
       PYTHON_TUTOR_URL: http://python:8766
+      MATH_LOOP_URL: http://mathloop:8767
     depends_on: [python]
     restart: unless-stopped
     ports: ["127.0.0.1:8765:8765"]
@@ -26,5 +27,23 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=4)"]
     ports: ["127.0.0.1:8766:8766"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  # Math 290 as a lesson loop: the same program as python, for another course, with its own database file beside the workspace's.
+  # math does not wait for it: when it is down, only /course/proofs290/ is unavailable.
+  mathloop:
+    image: tutor-maximus:release
+    command: ["uvicorn", "python_tutor:app", "--host", "0.0.0.0", "--port", "8767"]
+    restart: unless-stopped
+    env_file: /opt/tutor/service.env
+    environment:
+      TUTOR_GATEWAY: "1"
+      TUTOR_COURSE: proofs290
+      TUTOR_COURSE_DB: /app/data/proofs290_loop.sqlite3
+    volumes:
+      - /opt/tutor/data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/health', timeout=4)"]
+    ports: ["127.0.0.1:8767:8767"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

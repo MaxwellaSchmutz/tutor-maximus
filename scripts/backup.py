@@ -4,7 +4,8 @@
 
 SOURCE is a Tutor Maximus data directory. The proof tutor's holds workspace.sqlite3,
 grading.sqlite3 and files/, and private_imports/ where import profiles were provisioned.
-The Python tutor's holds asia_tutor.sqlite3. A local data directory holds both. Whatever
+The Python tutor's holds asia_tutor.sqlite3. A local data directory holds both. The Math 290
+lesson loop keeps proofs290_loop.sqlite3 beside the proof tutor's files. Whatever
 is present is copied; a directory with neither store, or with half of the proof tutor's
 pair, is refused. DESTINATION must not exist yet and must be outside SOURCE.
 
@@ -21,6 +22,7 @@ import sys
 
 WORKSPACE = ('workspace.sqlite3', 'grading.sqlite3')
 PYTHON = 'asia_tutor.sqlite3'
+LOOP = 'proofs290_loop.sqlite3'
 FOLDERS = ('files', 'private_imports')
 
 
@@ -32,7 +34,7 @@ def backup(source, destination):
     pair = [name for name in WORKSPACE if (source/name).is_file()]
     if pair and len(pair) != len(WORKSPACE):
         raise ValueError('The source holds only one of workspace.sqlite3 and grading.sqlite3; a proof workspace needs both.')
-    databases = pair + [name for name in (PYTHON,) if (source/name).is_file()]
+    databases = pair + [name for name in (PYTHON, LOOP) if (source/name).is_file()]
     if not databases:
         raise ValueError('The source must be a Tutor Maximus data directory (workspace.sqlite3 and grading.sqlite3, or asia_tutor.sqlite3).')
     destination.mkdir(parents=True, exist_ok=False)

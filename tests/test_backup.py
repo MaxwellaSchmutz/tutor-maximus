@@ -104,3 +104,12 @@ def test_command_line_reports_what_was_copied_and_exits_two_on_a_bad_source(tmp_
     with pytest.raises(SystemExit) as stopped:
         script.main([str(tmp_path / "missing"), str(tmp_path / "out2")])
     assert stopped.value.code == 2 and not (tmp_path / "out2").exists()
+
+
+def test_the_math_lesson_loops_file_is_copied_with_the_workspace(tmp_path):
+    data, out = tmp_path / "data", tmp_path / "out"
+    proof_data(data)
+    with CoreDB(data / "proofs290_loop.sqlite3").transaction() as c:
+        meta_set(c, "backup_probe", {"note": CANARY})
+    assert script.backup(data, out) == ["workspace.sqlite3", "grading.sqlite3", "proofs290_loop.sqlite3", "files/", "private_imports/"]
+    assert meta_get(CoreDB(out / "proofs290_loop.sqlite3"), "backup_probe") == {"note": CANARY}

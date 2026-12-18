@@ -1,6 +1,6 @@
 # Architecture
 
-Two FastAPI apps sharing a set of course-independent modules. They never share a database file. The first one signs people in and is the only one a browser talks to.
+Two FastAPI apps sharing a set of course-independent modules. The second runs once per lesson course (Python, Math 290). No two processes share a database file. The first one signs people in and is the only one a browser talks to.
 
 ```
 web/ (chat UI)                 python_tutor.html
@@ -12,8 +12,8 @@ goal_loop, workers, engine                            Math 290 engines (pre-exis
 registry  kgraph  ledger  learner_model  selector
 explain   predict_eval    codecheck      coredb
 -----------------------------------------------------------
-data/workspace.sqlite3         data/asia_tutor.sqlite3
-data/grading.sqlite3, data/files/
+data/workspace.sqlite3         data/asia_tutor.sqlite3 (Python)
+data/grading.sqlite3, data/files/    data/proofs290_loop.sqlite3 (Math 290 lessons)
 ```
 
 `learner_model`, `selector`, `explain`, `predict_eval` and `codecheck` are pure: no database, clock, network or model call.
@@ -54,7 +54,7 @@ The Math 290 engines keep their own tables. `math_evidence.py` writes the matchi
 
 ## Courses and the knowledge graph
 
-`registry.py` holds two reviewed course specs: Math 290 (35 skills from the existing goal map) and Python (six skills). `kgraph.py` stores nodes, edges, issues and builds per course. Rows are never deleted; a node missing from a newer build is marked `retired`.
+`registry.py` holds the reviewed course specs: Math 290 for the chat workspace (35 skills from the existing goal map), Python (six skills) and the Math 290 lesson course (`proofs290`, eight skills). `kgraph.py` stores nodes, edges, issues and builds per course. Rows are never deleted; a node missing from a newer build is marked `retired`.
 
 A course with no spec is built by `POST /api/courses/{id}/prepare` in five stages:
 
@@ -74,9 +74,11 @@ flowchart TD
     S -- no --> F[Sign-in page: name and password]
     F -- POST /api/login --> S
     S -- yes --> H[Your courses: cards from GET /api/home]
-    H -- workspace account --> W["/workspace?course=id: chat, upload, practice"]
+    H -- workspace account --> L["/course/proofs290/: Math 290 lessons"]
+    H -- workspace account --> W["/workspace?course=id: chat workspace"]
     H -- python account --> P["/python/: Python programming"]
     W --> O[Sign out: POST /api/logout]
+    L --> O
     P --> O
     O --> F
 ```
@@ -86,16 +88,20 @@ flowchart LR
     B[Browser] --> C[Caddy, HTTPS]
     C --> M["tutor/server.py :8765<br>accounts, sessions, course list, workspace API"]
     M -- "/python/* with X-Tutor-Gateway" --> Y["python_tutor.py :8766<br>Python course"]
+    M -- "/course/proofs290/* with X-Tutor-Gateway" --> Z["python_tutor.py :8767<br>TUTOR_COURSE=proofs290<br>Math 290 lessons"]
     M --> D1[("workspace.sqlite3<br>grading.sqlite3")]
     Y --> D2[("asia_tutor.sqlite3")]
+    Z --> D3[("proofs290_loop.sqlite3")]
     M -.-> A[DeepSeek]
     Y -.-> A
+    Z -.-> A
 ```
 
-- Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database; space `python` is the Python course service. A session row stores the account name; a row without one is signed out.
-- A `python` session gets 403 on the workspace API (`/api/*` except `/api/home`, `/api/me`, `/api/logout`; `/v1/*`; `/assessment-imports*`). A `workspace` session gets 403 on `/python/*`.
-- Gateway: `/python/{path}` is forwarded to `PYTHON_TUTOR_URL` with method, query, body, Host and Origin kept. Only proxied HTML may run inline script; every other page keeps `script-src 'self'`.
-- With `TUTOR_GATEWAY=1` the Python service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. With `TUTOR_GATEWAY_KEY` set on both services the header must carry that value. `/health` stays open for the container check and returns no learner data.
+- Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database, plus the Math 290 lesson course; space `python` is the Python course service. `config.courses_of(account)` lists the lesson courses of an account. A session row stores the account name; a row without one is signed out.
+- A `python` session gets 403 on the workspace API (`/api/*` except `/api/home`, `/api/me`, `/api/logout`; `/v1/*`; `/assessment-imports*`). A `workspace` session gets 403 on `/python/*`, and a session whose account lacks a course gets 403 on `/course/<id>/*`. Without a session both give 303 to `/` for a page and 401 otherwise.
+- Gateway: `/python/{path}` is forwarded to `PYTHON_TUTOR_URL` and `/course/proofs290/{path}` to `MATH_LOOP_URL`, with method, query, body, Host and Origin kept. Any other `/course/<id>` is 404. Only proxied HTML may run inline script; every other page keeps `script-src 'self'`.
+- With `TUTOR_GATEWAY=1` a course service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. With `TUTOR_GATEWAY_KEY` set on both services the header must carry that value. `/health` stays open for the container check and returns no learner data.
+- `GET /api/home`: the Python account gets its one card. The workspace account gets the Math 290 lesson course first when `MATH_LOOP_URL` is set, then the workspace courses, titled "… · chat workspace". A lesson course card takes its status from that service's `/state`.
 - `web/shell.js` and `web/theme.css` give every page the same header, colours, buttons and cards. The Python service serves its own copies of them from `web/` by relative URL.
 
 ## Python tutor (`python_tutor.py`)
@@ -126,6 +132,17 @@ After the plan, each answer leads to one of these (`pacing.py` decides, `teach.p
 Lessons, hints and revisions never count. Only the unaided exercise does. Each exercise is written with a solution, checked by a second call and rewritten once if it fails; the grader is given the solution. A lesson that fails its check twice is not shown. `lessons`, `prepared` and `revisions` hold these beside the turns, whose format is unchanged.
 
 The plan orders practice only. Syntax drills, unaided rechecks and due reviews still come first. A step is finished by two counted successes on exercises set for it.
+
+### One program, one course per process
+
+`TUTOR_COURSE` names the course (`tutor/courses.py`; default `python`). A course is a module with skills, ten diagnostic tasks, units, words for the page and a few switches; `courses.check` refuses one that breaks a rule. `tutor/course_python.py` is the Python course and sends and stores what it did before this existed.
+
+`tutor/course_proofs290.py` is Math 290 with proofs as answers: 8 skills (`p290.*`), 11 units, ten tasks with model proofs that only the grader is sent. Same routes, screens, selector and pacing. What differs:
+
+- No parser. Every skill, notation included, is graded by one model call; the only check in code is that the quote is the learner's own text. Nothing verifies a proof mechanically.
+- Prompts come from `tutor/proof_prompts.py`, purposes are `m290_*`, ledger source `loop_turn`, rubric `proofs290-1`.
+- Its database is `proofs290_loop.sqlite3` (`TUTOR_COURSE_DB`). `PYTHON_TUTOR_DB` is not read, and the names of the workspace and Python files are refused at start.
+- The page (`GET /course` tells it which course) shows a plain box with a symbol row and a KaTeX preview in place of the code editor, and no Format button. `/format` returns `code: null`.
 
 ## Proof tutor additions
 

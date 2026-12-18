@@ -16,6 +16,8 @@ python app.py                     # the site: sign-in, course list, workspace. h
 python python_tutor.py            # Python tutor on its own, http://127.0.0.1:8766
 ~~~
 
+Math 290 also runs as the same lesson loop as the Python course (diagnostic, study plan, lessons, exercises), with proofs as answers. Start `python_tutor.py` with `TUTOR_COURSE=proofs290` (port 8767, its own file `proofs290_loop.sqlite3` in the data folder) and set `MATH_LOOP_URL=http://127.0.0.1:8767` for `app.py`: the owner's course list then shows it first, at `/course/proofs290/`, and the chat workspace stays at `/workspace`. Proofs are graded by the model only; nothing checks them mechanically.
+
 With `TUTOR_PASSWORD` empty the site opens without sign-in, on loopback only. With it set, `/` is the sign-in page. Two accounts by default: the owner (`TUTOR_OWNER_NAME`, `TUTOR_PASSWORD`) gets the workspace courses, the learner (`TUTOR_LEARNER_NAME`, `TUTOR_LEARNER_PASSWORD`) gets the Python course and cannot sign in until that password is set. To show the Python course inside the site at `/python/`, set `PYTHON_TUTOR_URL=http://127.0.0.1:8766` for `app.py`. See `.env.example`.
 
 ## Test
