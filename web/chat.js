@@ -233,7 +233,7 @@ async function startChatApp(){
  function pendingNotice(){const p=S.pending||{},said=String(p.packet?.body?.message||p.packet?.body?.goal||'').trim();return 'A previous request is saved'+(p.updated?' from '+new Date(p.updated).toLocaleString():'')+(said?': “'+said.slice(0,80)+(said.length>80?'…':'')+'”':'')+'. Retry it to continue, or discard it.';}
  async function discardPending(){if(!S.pending||S.busy)return;await deleteDraft(pendingKey()).catch(()=>{});S.pending=null;S.error='';render();}
  async function persistPending(packet){await saveDraft();await putDraft({key:pendingKey(),packet,courseId:S.courseId,sessionId:S.session?.id||'',updated:Date.now()});S.pending={packet};}
- async function failed(error){S.error=error.message;S.needsLogin=error.status===401||(error.status===403&&/sign in|session|csrf/i.test(error.message));if([400,404,413,415,422,429].includes(error.status)&&S.pending){await deleteDraft(pendingKey()).catch(()=>{});S.pending=null;}}
+ async function failed(error){S.error=error.message;S.needsLogin=error.status===401||(error.status===403&&/sign in|session|csrf|this account/i.test(error.message));if([400,404,413,415,422,429].includes(error.status)&&S.pending){await deleteDraft(pendingKey()).catch(()=>{});S.pending=null;}}
  async function startSession(body,isRetry=false){
   if(S.busy||(!isRetry&&S.pending))return;S.busy=true;S.error='';let packet=isRetry?S.pending?.packet:{kind:'start',body:{...body,event_id:id()}};
   try{if(!packet)throw new Error('The saved request is unavailable.');if(!isRetry)await persistPending(packet);render();const result=await api(endpoint(),packet.body);await deleteDraft(pendingKey());S.pending=null;setSession(result.session);S.draft='';S.photos=[];S.ink={};await restoreDraft();S.error='';}
