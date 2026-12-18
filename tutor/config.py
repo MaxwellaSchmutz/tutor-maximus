@@ -25,3 +25,28 @@ VISION_MODEL = os.environ.get("DEEPSEEK_VISION_MODEL") or MODEL    # escape hatc
 KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 PASSWORD = os.environ.get("TUTOR_PASSWORD", "")
 ORIGIN = os.environ.get("TUTOR_PUBLIC_ORIGIN", "").rstrip("/")
+# Sign-in accounts. The owner opens the workspace; the learner opens the Python course service.
+OWNER_NAME = os.environ.get("TUTOR_OWNER_NAME") or "maxwell"
+LEARNER_NAME = os.environ.get("TUTOR_LEARNER_NAME") or "asia"
+LEARNER_PASSWORD = os.environ.get("TUTOR_LEARNER_PASSWORD") or LEARNER_NAME
+# Optional override: a JSON list of {"name","password","space"}; space is "workspace" or "python".
+ACCOUNTS = os.environ.get("TUTOR_ACCOUNTS", "")
+# Base URL of the Python course service; /python/* is forwarded there. Empty: that course is not running here.
+PYTHON_URL = os.environ.get("PYTHON_TUTOR_URL", "").rstrip("/")
+SPACES = ("workspace", "python")
+
+
+def accounts():
+    """Name (trimmed, lower case) -> {name, password, space}. Read on each call, so tests can patch the values above."""
+    import json
+    if ACCOUNTS:
+        rows = json.loads(ACCOUNTS)
+    else:
+        rows = [{"name": LEARNER_NAME, "password": LEARNER_PASSWORD, "space": "python"},
+                {"name": OWNER_NAME, "password": PASSWORD, "space": "workspace"}]   # last wins: the owner keeps a shared name
+    out = {}
+    for row in rows:
+        name = str(row.get("name", "")).strip()
+        if name and row.get("space") in SPACES:
+            out[name.lower()] = {"name": name, "password": str(row.get("password") or ""), "space": row["space"]}
+    return out

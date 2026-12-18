@@ -10,7 +10,7 @@ const brand=()=>`<div class="brand"><img src="/assets/mark.svg" alt=""><div clas
 const badge=(text,type='')=>`<span class="badge ${type}">${esc(text)}</span>`;
 const labelKind=k=>({recognition:'Recognition',problem_frq:'Problem solving',definition_frq:'Definition recall',diagnostic:'Baseline diagnostic',mock:'Sealed mock',probe:'Foundation check'}[k]||k);
 const date=t=>new Date(t*1000).toLocaleDateString(undefined,{month:'short',day:'numeric'});
-const S={menuOpen:false,csrf:'',profile:{name:'Maxwell'},courses:[],course:null,courseId:localStorage.getItem('tutor-subject')||'math290',view:'today',session:null,provider:{},jobs:[],busy:false,ink:{},text:'',editor:'type',help:'',sketch:null,saveTimer:null,saving:null,dirty:false,packet:null,poll:null,modal:'',uploads:[],chat:[],readings:[],conflict:false};
+const S={menuOpen:false,csrf:'',profile:{name:''},courses:[],course:null,courseId:localStorage.getItem('tutor-subject')||'math290',view:'today',session:null,provider:{},jobs:[],busy:false,ink:{},text:'',editor:'type',help:'',sketch:null,saveTimer:null,saving:null,dirty:false,packet:null,poll:null,modal:'',uploads:[],chat:[],readings:[],conflict:false};
 let toastTimer;
 function toast(message){$('#toast').textContent=message;$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),5500);}
 async function api(path,body,options={}){
@@ -22,7 +22,7 @@ async function api(path,body,options={}){
   return response.json();
 }
 async function bootstrap(){
-  try{const data=await api('/api/bootstrap');if(!data.authenticated){renderLogin();return;}
+  try{const data=await api('/api/bootstrap');if(!data.authenticated){location.replace('/?next='+encodeURIComponent(location.pathname+location.search+location.hash));return;}
     Object.assign(S,{csrf:data.csrf,profile:data.profile,courses:data.courses,provider:data.provider,jobs:data.jobs});
     if(!S.courses.some(c=>c.id===S.courseId))S.courseId=S.courses[0]?.id;
     await loadCourse();render();
@@ -48,6 +48,7 @@ function tabs(){return `<div class="subject-tabs" aria-label="Choose a subject">
 function jobsBanner(){const running=S.jobs.filter(j=>j.course_id===S.courseId&&['running','queued'].includes(j.status));return running.length?`<div class="jobs-banner" role="status"><span class="busy-indicator"></span>${esc(running[0].result.message||'Preparing your material…')}<span class="small muted">You can keep studying.</span></div>`:'';}
 function heading(title,description){return `<div class="page-heading"><div class="eyebrow">${esc(S.course.title)} · ${esc(S.course.scope||'Your learning goal')}</div><h1>${title}</h1><p>${description}</p></div>`;}
 function render(){
+  window.siteBar?.course(S.course?.title);
   stopSketch();
   if(S.view==='study'&&S.session){renderSession();return;}
   const pages={today:today,plan:planPage,materials:materialsPage,progress:progressPage,settings:settingsPage};
@@ -68,7 +69,6 @@ function settingsPage(){const c=S.course;return `${heading('Make room<br><span c
 
 function welcome(isNew){S.modal=isNew?'new-subject':'welcome';S.uploads=[];$('#modal-root').innerHTML=`<div class="overlay"><section class="modal welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title"><div class="welcome-art">${brand()}<h2>Learn it.<br>Prove it.<br><em>Keep it.</em></h2><p>A personal tutor for the questions you know, the ones you don't, and the ones you haven't seen yet.</p>${graph(true)}<div class="eyebrow">Built for your next “I've got this.”</div></div><form class="welcome-form" id="welcome-form">${isNew?`<button type="button" class="icon-button close-modal" data-action="close-modal" aria-label="Close">${icon('close')}</button>`:''}<div class="eyebrow">${isNew?'A new learning goal':'Your personal study space'}</div><h1 id="welcome-title">What are we learning?</h1><p>Give your tutor a destination. We'll figure out the next step together.</p>${!isNew?`<div class="field"><label for="welcome-name">What should I call you?</label><input id="welcome-name" name="name" value="${esc(S.profile.name)}" maxlength="80" required autocomplete="given-name"></div>`:''}<div class="welcome-chips"><button type="button" class="${!isNew?'active':''}" data-preset="math">Math 290 · Quiz 5</button><button type="button" class="${isNew?'active':''}" data-preset="new">Something new</button></div><div class="field"><label for="welcome-subject">Subject</label><input id="welcome-subject" name="title" value="${isNew?'':'Math 290'}" placeholder="e.g. Biology, Calculus, Data structures" required maxlength="200"></div><div class="field"><label for="welcome-goal">What do you want to be able to do?</label><textarea id="welcome-goal" name="goal" placeholder="Tell me about the test, topics, or skill you want to get good at." required maxlength="6000">${isNew?'':'Ace Quiz 5: prove results about functions, injectivity, surjectivity, and composition — including unfamiliar questions.'}</textarea></div><div class="form-row"><div class="field"><label for="welcome-date">Test date <span class="muted">(optional)</span></label><input id="welcome-date" type="date" name="deadline"></div><div class="field"><label for="welcome-minutes">Daily study time</label><select id="welcome-minutes" name="minutes"><option value="15">15 minutes</option><option value="25">25 minutes</option><option value="30" selected>30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select></div></div><label class="upload-zone">${icon('upload')}<strong id="welcome-files-label">Add a syllabus, old tests, or notes</strong><p>Optional · PDF, photos, or text</p><input type="file" id="welcome-files" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md" aria-label="Add files for your learning goal"></label><div id="welcome-error" role="alert" class="small" style="color:var(--bad);margin-top:10px"></div><button class="button" type="submit" style="margin-top:18px">${isNew?'Create learning goal':'Build my study space'} ${icon('arrow')}</button><p class="small" style="text-align:center;margin:11px 0 0;font-size:9px">Saved on this machine. AI tutoring sends relevant work to DeepSeek.</p></form></section></div>`;setTimeout(()=>$('#welcome-subject')?.focus(),50);}
 function closeModal(){S.modal='';$('#modal-root').innerHTML='';}
-function renderLogin(){$('#app').innerHTML=`<form class="login card" id="login-form">${brand()}<h1>Your study space.</h1><p>Enter the owner password to open your personal workspace.</p><div class="field"><label for="login-password">Workspace password</label><input type="password" id="login-password" name="password" required autocomplete="current-password"></div><button class="button" type="submit">Open workspace ${icon('arrow')}</button><p id="login-error" class="small" role="alert" style="margin-top:15px"></p></form>`;}
 
 function draftKey(){return `${S.session.id}:${S.session.cursor}`;}
 function currentDraft(){return {key:draftKey(),text:S.text,ink:S.sketch?S.sketch.snapshot():S.ink,editor:S.editor,revision:S.session.revision,dirty:S.dirty,packet:S.packet,at:Date.now()};}
@@ -193,7 +193,6 @@ document.addEventListener('submit',async e=>{e.preventDefault();const form=e.tar
   if(form.id==='coach-form'){await coach($('#coach-text').value);return;}
   if(button)button.disabled=true;
   try{
-    if(form.id==='login-form'){await api('/api/login',{password:form.elements.password.value});await bootstrap();}
     if(form.id==='settings-form'){const values=Object.fromEntries(new FormData(form));values.minutes=Number(values.minutes);const r=await api(`/api/courses/${S.courseId}/settings`,values);toast(r.message);await loadCourse();render();}
     if(form.id==='welcome-form'){
       const values=Object.fromEntries(new FormData(form));values.minutes=Number(values.minutes);const name=values.name;delete values.name;const files=[...S.uploads];

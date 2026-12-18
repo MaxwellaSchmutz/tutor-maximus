@@ -15,7 +15,7 @@ def test_hosted_phone_handoff(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PASSWORD", "sample-password")
     app = create_app(tmp_path)
     with TestClient(app, base_url=origin) as desktop, TestClient(app, base_url=origin) as phone:
-        assert desktop.post("/api/login", json={"password":"sample-password"}).status_code == 200
+        assert desktop.post("/api/login", json={"name":"maxwell","password":"sample-password"}).status_code == 200
         headers = {"X-CSRF-Token":desktop.get("/api/bootstrap").json()["csrf"]}
         session = desktop.post("/api/courses/math290/chat-session/initialize", headers=headers, json={"event_id":"phone-setup"}).json()["session"]
         path = f"/api/courses/math290/chat-session/{session['id']}/photo-transfers"

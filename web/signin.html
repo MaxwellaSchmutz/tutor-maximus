@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#15191b">
+  <title>Sign in · Tutor Maximus</title>
+  <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/theme.css">
+  <script defer src="/assets/shell.js"></script>
+  <script defer src="/assets/signin.js"></script>
+</head>
+<body class="site-page">
+  <main class="site-main narrow">
+    <form id="signin" class="site-card site-form">
+      <h1>Sign in</h1>
+      <label>Name<input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="site-button">Sign in</button>
+      <p id="signin-error" class="site-error" role="alert"></p>
+    </form>
+  </main>
+</body>
+</html>

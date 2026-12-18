@@ -26,3 +26,38 @@ html,body{background:var(--bg);color:var(--text)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 ::placeholder{color:var(--muted);opacity:1}
 select:disabled,input:disabled,textarea:disabled{opacity:1;color:var(--muted)}
+
+/* Site header, sign-in and course list. shell.js inserts .site-bar on every page. */
+:root{--bar-h:48px}
+.site-bar{display:flex;align-items:center;gap:14px;height:var(--bar-h);padding:0 18px;box-sizing:border-box;background:var(--surface);border-bottom:1px solid var(--line);color:var(--text);font:500 14px/1.2 Inter,"Segoe UI",Arial,sans-serif;letter-spacing:0}
+.site-bar .site-brand{display:flex;align-items:center;gap:9px;flex-shrink:0;color:var(--text);text-decoration:none;font-weight:650}
+.site-bar .site-course{min-width:0;padding-left:14px;border-left:1px solid var(--line);color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-bar .site-user{display:flex;align-items:center;gap:12px;margin-left:auto;flex-shrink:0;color:var(--muted);font-size:13px}
+.site-button{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:9px 18px;border:1px solid var(--accent);border-radius:var(--r-m);background:var(--accent);color:var(--accent-ink);font:600 14px/1.2 Inter,"Segoe UI",Arial,sans-serif;cursor:pointer}
+.site-button:hover{background:var(--accent-hover)}
+.site-button.quiet{background:transparent;border-color:var(--edge);color:var(--text);font-weight:500}
+.site-button.quiet:hover{background:var(--hover);border-color:var(--accent)}
+.site-button:disabled{cursor:default;background:var(--raised);border-color:var(--line);color:var(--muted)}
+.site-bar .site-button{min-height:32px;padding:5px 12px;font-size:13px}
+.site-card{display:block;padding:22px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);color:var(--text)}
+.site-page{margin:0;font:400 15px/1.5 Inter,"Segoe UI",Arial,sans-serif}
+.site-page h1{margin:0 0 22px;font-size:26px;font-weight:550;letter-spacing:-.02em}
+.site-main{max-width:960px;margin:0 auto;padding:44px 20px}
+.site-main.narrow{max-width:380px;padding-top:12vh}
+.site-form{display:grid;gap:16px}
+.site-form h1{margin:0}
+.site-form label{display:grid;gap:6px;color:var(--soft);font-size:13px}
+.site-form input{box-sizing:border-box;min-height:42px;padding:9px 12px;border:1px solid var(--edge);border-radius:var(--r-m);background:var(--well);color:var(--text);font:inherit;font-size:15px}
+.site-error{min-height:1.5em;margin:0;color:var(--bad);font-size:13px}
+.site-note{margin:0;color:var(--muted)}
+.site-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.course-card{text-decoration:none}
+a.course-card:hover{background:var(--hover);border-color:var(--accent)}
+.course-card h2{margin:0 0 8px;font-size:18px;font-weight:600;letter-spacing:-.01em}
+.course-card p{margin:0;color:var(--muted);font-size:13px}
+.course-card .course-next{margin-top:14px;color:var(--accent)}
+/* Full-height workspace layouts leave room for the header. */
+.has-bar .chat-app{height:calc(100dvh - var(--bar-h))}
+.has-bar .welcome-screen,.has-bar .class-screen{min-height:calc(100dvh - var(--bar-h))}
+.has-bar .studio,.has-bar .main,.has-bar .initial-loading{min-height:calc(100vh - var(--bar-h))}
+.has-bar .sidebar{top:var(--bar-h)}

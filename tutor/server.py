@@ -8,9 +8,11 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
+import httpx
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config, kgraph, registry
@@ -33,6 +35,10 @@ from .phone_photo import PhonePhotos, hosted_router
 
 PREPARE_WAIT = 900      # seconds a prepare job waits for source maps without any progress before asking for a retry
 PREPARE_POLL = 0.5
+GATEWAY_WAIT = 900      # some Python course routes wait on the model
+CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+# Any signed-in account may call these. Every other workspace API needs a workspace account.
+SHARED_API = ("/api/home", "/api/me", "/api/logout")
 
 
 def body_fields(body, allowed, required=()):
@@ -63,6 +69,8 @@ def create_app(root=None, ai_override=None):
     # Recover operations interrupted by a process restart; originals remain immutable.
     store.execute("UPDATE attempts SET status='vision_failed' WHERE status='vision_running'")
     store.execute("UPDATE attempts SET status='grade_failed' WHERE status='grading'")
+    if "account" not in {c["name"] for c in store.rows("PRAGMA table_info(sessions)")}:
+        store.execute("ALTER TABLE sessions ADD COLUMN account TEXT")      # sessions saved without a name are signed out
     phone_photos=PhonePhotos(hosted_origin=config.ORIGIN)
     @asynccontextmanager
     async def lifespan(_app):
@@ -70,8 +78,10 @@ def create_app(root=None, ai_override=None):
         finally:
             phone_photos.close_all()
             source_digests.close()
+            if _app.state.python_client:await _app.state.python_client.aclose()
     app = FastAPI(title="Tutor Maximus", docs_url=None, redoc_url=None, openapi_url=None,lifespan=lifespan)
     app.state.store, app.state.engine, app.state.ai = store, engine, ai
+    app.state.python_transport = app.state.python_client = None      # a test sets python_transport to reach the Python app in-process
     app.state.study,app.state.sources=study,sources
     app.state.conversation=conversation
     app.state.context_uploads=context_uploads
@@ -174,13 +184,26 @@ def create_app(root=None, ai_override=None):
         if not content_length.isdigit() or int(content_length) > 32_000_000:
             return JSONResponse({"detail": "Request exceeds the 32 MB batch limit."}, 413)
         token = request.cookies.get("tutor_session", "")
-        session = store.one("SELECT csrf,expires FROM sessions WHERE token=?", (hashlib.sha256(token.encode()).hexdigest(),)) if token else None
-        if session and session["expires"] < time.time():
+        session = store.one("SELECT csrf,expires,account FROM sessions WHERE token=?", (hashlib.sha256(token.encode()).hexdigest(),)) if token else None
+        account = config.accounts().get(session["account"] or "") if session else None
+        if session and (session["expires"] < time.time() or not account):
             session = None
+        if session:
+            session = {**session, "name": account["name"], "space": account["space"]}
         request.state.session = session
+        proxied = path == "/python" or path.startswith("/python/")
+        if proxied:
+            if not session:
+                if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+                    return RedirectResponse("/", 303)
+                return JSONResponse({"detail": "Sign in to continue."}, 401)
+            if session["space"] != "python":
+                return JSONResponse({"detail": "This course is not part of this account."}, 403)
         if path.startswith(("/api/", "/v1/", "/assessment-imports")) and path not in ("/api/login", "/api/bootstrap"):
             if not session:
                 return JSONResponse({"detail": "Open the local workspace or sign in to continue."}, 401)
+            if session["space"] != "workspace" and path not in SHARED_API:
+                return JSONResponse({"detail": "The workspace is not part of this account."}, 403)
             if request.method not in ("GET", "HEAD") and not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session["csrf"]):
                 return JSONResponse({"detail": "Your session needs to be refreshed before saving."}, 403)
         import re
@@ -225,23 +248,34 @@ def create_app(root=None, ai_override=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        # The Python course service sets its own cache rule on its files; everything else is never stored.
+        if not (proxied and "cache-control" in response.headers):
+            response.headers["Cache-Control"] = "no-store"
+        # The Python course page carries its script inline. Only that proxied page may run inline script.
+        inline = proxied and response.headers.get("content-type", "").startswith("text/html")
+        response.headers["Content-Security-Policy"] = CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'") if inline else CSP
         return response
 
-    def issue_session(response):
+    def issue_session(response, account):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        store.execute("INSERT INTO sessions VALUES (?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), csrf, time.time()+30*86400))
+        store.execute("INSERT INTO sessions (token,csrf,expires,account) VALUES (?,?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), csrf, time.time()+30*86400, account))
         response.set_cookie("tutor_session", token, httponly=True, samesite="strict", secure=bool(config.ORIGIN.startswith("https://")), max_age=30*86400)
         return csrf
 
+    def open_owner():
+        """The account used without sign-in when no password is set (loopback use), else None."""
+        return None if config.PASSWORD else next((key for key, a in config.accounts().items() if a["space"] == "workspace"), None)
+
     @app.get("/api/bootstrap")
     def bootstrap(request: Request):
-        if not request.state.session and config.PASSWORD:
+        session = request.state.session
+        if session and session["space"] != "workspace" or not session and not open_owner():
             return {"authenticated": False}
         response = JSONResponse({"authenticated": True})
-        csrf = request.state.session["csrf"] if request.state.session else issue_session(response)
+        csrf = session["csrf"] if session else issue_session(response, open_owner())
         profile = json.loads(store.one("SELECT value FROM meta WHERE key='profile'")["value"])
+        if not profile.get("onboarded"):
+            profile["name"] = session["name"] if session else config.accounts()[open_owner()]["name"]      # until the learner types one
         response.body = dumps({"authenticated": True, "csrf": csrf, "profile": profile,
             "provider": {"configured": ai.configured, "model": ai.model},
             "courses": course_list(), "jobs": jobs(), "policy_version": "1.2"}).encode()
@@ -251,12 +285,99 @@ def create_app(root=None, ai_override=None):
     @app.post("/api/login")
     async def login(request: Request):
         body = await request.json()
-        body_fields(body, ["password"], ["password"])
-        if not isinstance(body["password"], str) or not config.PASSWORD or not hmac.compare_digest(body["password"].encode(), config.PASSWORD.encode()):
-            raise HTTPException(401, "That workspace password was not accepted.")
+        body_fields(body, ["name", "password"], ["name", "password"])
+        if not isinstance(body["name"], str) or not isinstance(body["password"], str) or len(body["name"]) > 80:
+            raise HTTPException(422, "Enter your name and password.")
+        key = body["name"].strip().lower()
+        bucket, now = limits[(key, "login")], time.monotonic()
+        while bucket and bucket[0] < now-60:
+            bucket.popleft()
+        if len(bucket) >= 10:
+            raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
+        account = config.accounts().get(key)
+        expected = account["password"] if account else ""
+        # The compare runs for unknown names too, and an account without a password never signs in.
+        if not hmac.compare_digest(body["password"].encode(), (expected or secrets.token_urlsafe(16)).encode()) or not expected:
+            bucket.append(now)
+            raise HTTPException(401, "That name and password were not accepted.")
         response = JSONResponse({"ok": True})
-        issue_session(response)
+        issue_session(response, key)
         return response
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        store.execute("DELETE FROM sessions WHERE token=?", (hashlib.sha256(request.cookies.get("tutor_session", "").encode()).hexdigest(),))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("tutor_session")
+        return response
+
+    @app.get("/api/me")
+    def me(request: Request):
+        return {"name": request.state.session["name"], "csrf": request.state.session["csrf"]}
+
+    def python_client():
+        """One client for the Python course service, or None when that service is not configured here."""
+        if not (config.PYTHON_URL or app.state.python_transport):
+            return None
+        if not app.state.python_client:
+            app.state.python_client = httpx.AsyncClient(base_url=config.PYTHON_URL or "http://python", transport=app.state.python_transport, timeout=GATEWAY_WAIT)
+        return app.state.python_client
+
+    def gateway_headers(request, names=("host", "origin")):
+        sent = {"x-tutor-gateway": "1", "x-tutor-user": request.state.session["name"]}
+        return {**{n: request.headers[n] for n in names if n in request.headers}, **sent}
+
+    async def python_card(request):
+        from .course_python import SPEC
+        card = {"id": SPEC.id, "title": SPEC.title, "kind": "python", "href": "", "status": "This course is not running here.", "next": ""}
+        client = python_client()
+        if not client:
+            return card
+        card["href"] = "/python/"
+        try:
+            reply = await client.get("/state", headers=gateway_headers(request), timeout=15)
+            state = reply.json() if reply.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            state = None
+        if not isinstance(state, dict):
+            return {**card, "status": "This course cannot be reached right now."}
+        done, total = state.get("entrance_done", 0), state.get("entrance", 0)
+        card["status"] = f"First check: {done} of {total} done" if done < total else f"{state.get('turn', 0)} answers saved"
+        card["next"] = str(state.get("title") or "")
+        return card
+
+    @app.get("/api/home")
+    async def home(request: Request):
+        session = request.state.session
+        if session["space"] == "python":
+            cards = [await python_card(request)]
+        else:
+            active = {r["course_id"] for r in store.rows("SELECT DISTINCT course_id FROM chat_sessions WHERE status='active'")}
+            words = {"ready": "Ready", "preparing": "Preparing materials", "needs_preparation": "Needs materials"}
+            # 'cs' is the seeded sample subject the workspace does not list either.
+            cards = [{"id": c["id"], "title": c["title"], "kind": "workspace", "href": "/workspace?course=" + quote(c["id"], safe=""),
+                      "status": words.get(c["status"], c["status"] or "Ready"), "next": "Continue your session" if c["id"] in active else "Start a session"}
+                     for c in store.rows("SELECT id,title,status FROM courses ORDER BY created") if c["id"] != "cs"]
+        return {"user": {"name": session["name"]}, "csrf": session["csrf"], "courses": cards}
+
+    @app.get("/python")
+    def python_root():
+        return RedirectResponse("/python/", 308)
+
+    @app.api_route("/python/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE"])
+    async def python_gateway(path: str, request: Request):
+        """Forward to the Python course service. The guard has already required a python-space session and a same-origin request."""
+        client = python_client()
+        if not client:
+            raise HTTPException(503, "This course is not running here.")
+        url = quote("/" + path) + ("?" + request.url.query if request.url.query else "")
+        headers = gateway_headers(request, ("host", "origin", "content-type", "accept", "if-none-match", "if-modified-since"))
+        try:
+            reply = await client.request(request.method, url, content=await request.body(), headers=headers)
+        except httpx.HTTPError:
+            raise HTTPException(502, "This course cannot be reached right now. Your saved work is kept.") from None
+        kept = {n: reply.headers[n] for n in ("content-type", "cache-control", "etag", "last-modified", "content-disposition", "location") if n in reply.headers}
+        return Response(reply.content, reply.status_code, headers=kept)
 
     @app.post("/api/onboard")
     async def onboard(request: Request):
@@ -751,7 +872,23 @@ def create_app(root=None, ai_override=None):
     app.mount("/assets", StaticFiles(directory=config.ROOT / "web"), name="assets")
 
     @app.get("/")
-    def index():
+    def index(request: Request):
+        """The sign-in page for a visitor, the course list for a signed-in account."""
+        session, issued = request.state.session, None
+        if not session:
+            issued = open_owner()
+            if not issued:
+                return FileResponse(config.ROOT / "web" / "signin.html")
+        # Links saved before the workspace moved to /workspace.
+        old = (issued or session["space"] == "workspace") and (set(request.query_params) & {"classic", "legacy"})
+        response = RedirectResponse("/workspace?" + request.url.query, 303) if old else FileResponse(config.ROOT / "web" / "home.html")
+        if issued:
+            issue_session(response, issued)
+        return response
+
+    @app.get("/workspace")
+    def workspace():
+        # The page holds no data and is the same for everyone, so the service worker can keep it. Its script goes to "/" when not signed in.
         return FileResponse(config.ROOT / "web" / "index.html")
 
     @app.get("/sw.js")
