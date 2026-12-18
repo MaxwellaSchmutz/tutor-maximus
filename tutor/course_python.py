@@ -63,3 +63,33 @@ SPEC = CourseSpec(
     scope_label=SCOPE,
 )
 register(SPEC)
+
+# What python_tutor.py needs to run this course as a lesson loop (tutor/courses.py lists the names).
+from . import codecheck  # noqa: E402
+
+ANSWER, EDITOR, FORMAT = "code", "code", True
+STATIC = codecheck              # the answer is parsed, and the parser decides the notation skill
+CONSTRUCT = codecheck.CONSTRUCT
+IDEA, FORM = "Algorithm", "Python syntax"
+ANSWER_KEY = "python"           # the key the answer has in what the model is sent
+PURPOSE, RUBRIC_VERSION, SOURCE = "asia", "asia-3", "asia_turn"     # stored with saved work: never change
+DB_FILE = "asia_tutor.sqlite3"
+REFERENCE = None
+SYMBOLS = ()
+WORDS = {
+    "none_submitted": "No Python submitted.",
+    "empty_answer": "Enter a plan or some Python.",
+    "drill_title": "Syntax drill",
+    "plan_label": "Your idea in pseudocode",
+    "answer_label": "Your Python attempt",
+    "answer_short": "Your Python",
+    "answer_new": "Your Python, new version",
+    "fill_label": "The code to complete",
+    "learner": "an introductory Python learner",
+    "teacher": "Python teacher",
+}
+
+
+def required(problem):
+    """The constructs an exercise asks for by name, for codecheck.veto."""
+    return {"py.recursion": "recursi" in problem.lower(), "py.object_state": "instance" in problem.lower() or "class" in problem.lower()}

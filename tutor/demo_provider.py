@@ -433,6 +433,73 @@ def asia_plan_write(context):
          "practice": "A short exercise on " + s + ".", "check": "Two unaided successes.", "turns": [0]} for s in skills]}
 
 
+def m290_assess(context):
+    """Proof strategy is read from the idea and every other factor from the written proof. Text with "bad" in it is a gap."""
+    plan, proof = str(context.get("plan") or ""), str(context.get("proof") or "")
+    observations = {}
+    for name in context.get("factors", []):
+        text = plan if name == "Proof strategy" else proof
+        q = quote(text)
+        if not q:
+            observations[name] = {"result": "unknown", "quote": "", "reason": "Nothing was submitted for this factor."}
+        elif "bad" in text:
+            observations[name] = {"result": "gap", "quote": "bad", "reason": "The marked step does not follow from what comes before it."}
+        else:
+            observations[name] = {"result": "success", "quote": q, "reason": "Shown in the submitted work."}
+    return {"observations": observations, "feedback": "Compare each line of your proof with the step of your idea it carries out."}
+
+
+def m290_practice(context):
+    code = tag(context)
+    focus = context.get("focus") or "the observed gap"
+    return {"task": f"Practice for {focus}, set {code}: let $A=\\{{1,2\\}}$ and let $f\\colon A\\to A$ be given by $f(x)=x$. Prove that $f$ is injective.",
+            "solution": "Let $a,b\\in A$ with $f(a)=f(b)$. Since $f(a)=a$ and $f(b)=b$, we get $a=b$. So $f$ is injective."}
+
+
+def m290_lesson(context):
+    return {"title": "Start from equal outputs", "need": "Without the assumption $f(a)=f(b)$ there is nothing to work from.",
+            "predict": {"question": "Is $g(x)=x+1$ on the integers injective?", "answer": "Yes: $a+1=b+1$ gives $a=b$."},
+            "explanation": "Yes. Take two inputs with the same output and show they are the same input. Demo lesson on " + context["skill"] + ".",
+            "example": {"task": "Show that $h(x)=2x$ on the integers is injective.",
+                        "code": "Let $a,b$ be integers with $h(a)=h(b)$. Then $2a=2b$, so $a=b$.",
+                        "steps": ["The first line assumes equal outputs.", "Dividing by 2 gives equal inputs."]},
+            "check": {"task": "Show that $k(x)=x-3$ on the integers is injective.",
+                      "starter": "Let $a,b$ be integers with ___. Then $a-3=b-3$, so $a=b$.",
+                      "solution": "Let $a,b$ be integers with $k(a)=k(b)$. Then $a-3=b-3$, so $a=b$."}}
+
+
+def m290_lesson_grade(context):
+    good = "k(a)=k(b)" in str(context.get("answer"))
+    return {"result": "success" if good else "gap", "missing": "" if good else "the assumption that the outputs are equal",
+            "feedback": "The proof starts from equal outputs." if good else "Your version does not yet assume equal outputs."}
+
+
+def m290_plan_read(context):
+    proof = quote(str(context.get("proof") or ""))
+    gap = next((f for f, o in (context.get("grader_observations") or {}).items() if o["result"] == "gap"), None)
+    return {"strengths": [] if gap or not proof else [{"skill": context["skills"][0], "quote": proof, "point": "This line does what your idea says."}],
+            "difficulties": [{"skill": gap, "quote": proof, "what": "This line does not show what the exercise needs.",
+                              "likely_cause": "One answer cannot tell a slip from a misunderstanding."}] if gap and proof else [],
+            "missing": [], "summary": "Demo note on this answer."}
+
+
+def m290_plan_map(context):
+    turns, half = [n["turn"] for n in context["notes"]], (len(context["units"]) + 1) // 2
+    return {"units": [{"unit": u["id"], "status": "shaky" if n < half else "untested", "why": "Demo placement.", "turns": turns[:2] if n < half else []}
+                      for n, u in enumerate(context["units"])]}
+
+
+def m290_plan_write(context):
+    """One step per skill, the skills behind a cause first; a short skill list is gone through again to reach four steps."""
+    skills = list(dict.fromkeys([c["skill"] for c in context["causes"]] + list(context["skills"])))[:10]
+    steps = [(s, n // len(skills)) for n, s in enumerate(skills * 4)][:max(4, len(skills))]
+    return {"summary": "Demo plan: one step for each skill, earlier skills first.", "steps": [
+        {"title": "Work on " + s + (", round %d" % (again + 1) if again else ""), "skill": s,
+         "unit": next((u["id"] for u in context["units"] if s in u["skills"]), context["units"][0]["id"]),
+         "goal": "Use " + s + " without help.", "why": "From your answers.", "study": ["Check one short proof line by line."],
+         "practice": "A short exercise on " + s + ".", "check": "Two unaided successes.", "turns": [0]} for s, again in steps]}
+
+
 def fixed(value):
     return lambda context: deepcopy(value)
 
@@ -506,6 +573,19 @@ DEFAULTS = {
     "asia_plan_causes": asia_plan_causes,
     "asia_plan_write": asia_plan_write,
     "asia_plan_check": fixed({"ok": True, "issues": []}),
+    # A loop course with proofs as answers (python_tutor.py with TUTOR_COURSE=proofs290). Fixtures, like everything above.
+    "m290_assess": m290_assess,
+    "m290_practice": m290_practice,
+    "m290_hint": fixed({"hint": "Write down what the definition asks you to show, then compare it with your first line."}),
+    "m290_practice_check": fixed({"own": "", "ok": True, "issues": []}),
+    "m290_lesson": m290_lesson,
+    "m290_lesson_check": fixed({"ok": True, "issues": []}),
+    "m290_lesson_grade": m290_lesson_grade,
+    "m290_plan_read": m290_plan_read,
+    "m290_plan_map": m290_plan_map,
+    "m290_plan_causes": asia_plan_causes,
+    "m290_plan_write": m290_plan_write,
+    "m290_plan_check": fixed({"ok": True, "issues": []}),
 }
 
 

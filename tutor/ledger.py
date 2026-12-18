@@ -20,7 +20,7 @@ CONDITIONS = ("independent_unfamiliar", "independent_repeat", "assisted", "guide
 GRADERS = ("deterministic", "ai_single", "ai_double", "human")
 DIMENSIONS = ("overall", "conceptual", "procedural", "notation", "communication")
 LEVELS = ("entrance", "standard", "harder")
-SOURCES = ("asia_turn", "goal_observation", "chat_episode", "comprehension", "legacy_evidence", "demo")
+SOURCES = ("asia_turn", "loop_turn", "goal_observation", "chat_episode", "comprehension", "legacy_evidence", "demo")
 EVENTS = ("void", "downgrade_assisted", "restore")
 
 SCHEMA = (

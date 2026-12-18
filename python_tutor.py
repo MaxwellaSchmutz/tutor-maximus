@@ -2,8 +2,13 @@
 
 Grading evidence goes to the shared core (tutor.ledger, tutor.learner_model, tutor.selector,
 tutor.explain) in this app's own SQLite file. Learner code is parsed, never executed.
+
+One process runs one course: TUTOR_COURSE names it (tutor/courses.py), and the Python course is the default.
+A course whose answers are proofs has no parser; the model grades its notation skill.
 """
+import functools
 import hmac
+import html
 import json
 import logging
 import os
@@ -18,17 +23,25 @@ from typing import Literal, Optional, get_args
 from urllib.parse import urlsplit
 import black
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from tutor.ai import DeepSeek, AIUnavailable, AIUnusable
-from tutor import codecheck, config, explain, kgraph, learner_model, ledger, pacing, predict_eval, python_plan, registry, selector, teach
+from tutor import codecheck, config, courses, explain, kgraph, learner_model, ledger, pacing, predict_eval, proof_prompts, python_plan, registry, selector, teach
 from tutor.coredb import CoreDB, meta_get, meta_set
-from tutor.course_python import COURSE_ID, FACTORS, IDS, LABEL, PREREQ, PRIMARY, SKILL_ID, SPEC, TASKS, UNITS
 
 ROOT = Path(__file__).resolve().parent
+COURSE = courses.load(os.environ.get("TUTOR_COURSE") or "python")
+COURSE_ID, FACTORS, IDS, LABEL, PREREQ, PRIMARY, SKILL_ID, SPEC, TASKS, UNITS = (getattr(COURSE, name) for name in
+    ("COURSE_ID", "FACTORS", "IDS", "LABEL", "PREREQ", "PRIMARY", "SKILL_ID", "SPEC", "TASKS", "UNITS"))
+WORDS, STATIC = COURSE.WORDS, COURSE.STATIC
 DB = Path((os.environ.get("PYTHON_TUTOR_DB") or os.environ.get("ASIA_TUTOR_DB") or ROOT / "data" / "asia_tutor.sqlite3"))    # ASIA_TUTOR_DB is the older name of the same setting; the file name is kept so saved work is found
+OTHER_FILES = ("workspace.sqlite3", "grading.sqlite3", "asia_tutor.sqlite3")     # files of the workspace and of the Python course
+if COURSE_ID != "python":
+    # Another course keeps its own file and never opens the Python course's, whatever the Python settings say.
+    DB = Path(os.environ.get("TUTOR_COURSE_DB") or config.DATA / COURSE.DB_FILE)
+    if DB.name.lower() in OTHER_FILES: raise RuntimeError("%s belongs to another part of the site. Set TUTOR_COURSE_DB to a file of this course's own." % DB.name)
 DB.parent.mkdir(parents=True, exist_ok=True)
-RUBRIC_VERSION = "asia-3"       # rows written before the ledger existed are backfilled as asia-1
+RUBRIC_VERSION = COURSE.RUBRIC_VERSION      # asia-3 for Python; rows written before the ledger existed are backfilled as asia-1
 Mode = Literal["guided", "hints", "independent", "homework", "exam"]
 MODES = get_args(Mode)
 Confidence = Optional[Literal["guessing", "unsure", "fairly", "certain"]]
@@ -37,9 +50,11 @@ STEP_SUCCESSES = 2              # counted successes on exercises set for a plan 
 PLAN_TRIES = 3
 AT_ONCE = 10                    # answers graded or read at the same time
 PLANNED = ("practice", "diagnostic", "none")    # the selector rules a study plan may steer; drills, rechecks and reviews come first
-TITLES = {"notation_drill": "Syntax drill", "independent_check": "Independent check", "delayed_review": "Delayed check",
+TITLES = {"notation_drill": WORDS["drill_title"], "independent_check": "Independent check", "delayed_review": "Delayed check",
           "diagnostic": "First check", "prerequisite_check": "Prerequisite check"}
-SYNTAX, ALGORITHM = "Python syntax", "Algorithm"
+SYNTAX, ALGORITHM = COURSE.FORM, COURSE.IDEA     # the notation skill and the skill read from the idea box
+BACKFILL = "asia_backfill_v1" if COURSE_ID == "python" else "loop_backfill_v1"
+OWN = dict(course=COURSE)       # passed to tutor.teach and tutor.python_plan, which default to the Python course
 PENDING = "Your next exercise is not ready yet"
 STUCK = 2                       # consecutive uncounted turns on one skill before the next selection moves to another skill
 NO_HINTS = ("independent", "exam")
@@ -60,6 +75,9 @@ HINT_LEVELS = (
     " Third hint: earlier_hints were not enough. Name the construct to use and the line it belongs on.",
     " Further hint: earlier_hints were not enough. Show the idea on a different, smaller example with other names and data, in at most three lines of Python, then point back to their line. Never use the exercise's own names or data in code.",
 )
+if COURSE.ANSWER == "proof":
+    RUBRIC = COURSE.RUBRIC
+    PRACTICE, DRILL, HINT, HINT_STYLE, HINT_LEVELS = (courses.fill(getattr(proof_prompts, name), COURSE) for name in ("PRACTICE", "DRILL", "HINT", "HINT_STYLE", "HINT_LEVELS"))
 FAILED = (AIUnavailable, KeyError, ValueError, TypeError, AttributeError)
 
 class Answer(BaseModel):
@@ -122,6 +140,7 @@ class CallLog:
         pass
 
 model=DeepSeek(CallLog(),model=config.MODEL)
+if COURSE.ANSWER=="proof": model=courses.Tidy(model)      # a line break typed as \ and n would be shown as those two characters
 app=FastAPI()
 gateway=os.environ.get("TUTOR_GATEWAY","") not in ("","0")    # True: only the main service's gateway is answered, which signs people in
 gateway_key=os.environ.get("TUTOR_GATEWAY_KEY","")    # when set, the gateway header must carry this value; set the same value on the main service
@@ -173,10 +192,10 @@ def record_turn(c,turn,row,task_id,seen=None):
     gap,graders,n=row.get("gap") or {},row.get("grader") or {},0
     for f,o in (row.get("observations") or {}).items():
         if f not in SKILL_ID or not isinstance(o,dict) or o.get("result") not in ledger.OUTCOMES: continue
-        parser=f==SYNTAX and (row.get("parser_error") or o.get("reason")=="No Python submitted.")
+        parser=f==SYNTAX and (row.get("parser_error") or o.get("reason")==WORDS["none_submitted"])
         history=None if seen is None else seen.setdefault(SKILL_ID[f],[])
         item=ledger.Observation(
-            obs_id="",course_id=COURSE_ID,skill_id=SKILL_ID[f],dimension="overall",facet="",source="asia_turn",source_id=turn,family=task_id,
+            obs_id="",course_id=COURSE_ID,skill_id=SKILL_ID[f],dimension="overall",facet="",source=COURSE.SOURCE,source_id=turn,family=task_id,
             outcome=o["result"],condition=row.get("condition") or ("assisted" if row.get("assisted") else "independent_unfamiliar"),
             phase=row.get("kind"),level="entrance" if task_id.startswith("task:") else "standard",
             grader=graders.get(f) or ("deterministic" if parser else "ai_single"),grader_model=row.get("grader_model"),
@@ -191,7 +210,7 @@ def record_turn(c,turn,row,task_id,seen=None):
 def backfill(db):
     # Idempotent: a turn with no ledger rows is copied in; legacy rows have no timestamp, so created stays NULL.
     with db.transaction() as c:
-        have={str(r[0]) for r in c.execute("SELECT DISTINCT source_id FROM lm_observations WHERE source='asia_turn'").fetchall()}
+        have={str(r[0]) for r in c.execute("SELECT DISTINCT source_id FROM lm_observations WHERE source=?",(COURSE.SOURCE,)).fetchall()}
         added=0;seen=None
         for turn,body in c.execute("SELECT turn,body FROM turns ORDER BY turn").fetchall():
             if str(turn) not in have:
@@ -200,7 +219,7 @@ def backfill(db):
                     for o in ledger.observations(c,COURSE_ID,dimension="overall"): seen.setdefault(o.skill_id,[]).append(o)
                 row=json.loads(body)
                 added+=record_turn(c,turn,row,task_of(turn,row),seen)
-        if added or meta_get(c,"asia_backfill_v1") is None: meta_set(c,"asia_backfill_v1",{"observations":added,"at":time.time()})
+        if added or meta_get(c,BACKFILL) is None: meta_set(c,BACKFILL,{"observations":added,"at":time.time()})
     return added
 
 def posterior(estimates,now):
@@ -307,7 +326,7 @@ def confidence_pairs(rows):
     return out
 
 def before_turn(observations,turn):
-    return [o for o in observations if not (o.source=="asia_turn" and str(o.source_id)==str(turn))]
+    return [o for o in observations if not (o.source==COURSE.SOURCE and str(o.source_id)==str(turn))]
 
 def hold(row):
     # Every saved row carries a three-part practice entry, which is what the release before the shared core reads from
@@ -359,10 +378,12 @@ def save_draft(turn,**fields):
 
 def syntax_check(code):
     # The parser decides Python syntax. Returns (observation, error text, parser detail, facts).
-    facts=codecheck.facts(code)
+    # A course without a parser: the observation is None and the model grades the notation skill, unless nothing was written.
+    if not STATIC: return (None if code.strip() else dict(result="unknown",quote="",reason=WORDS["none_submitted"])),None,None,{}
+    facts=STATIC.facts(code)
     if not code.strip() or (facts["parsed"] and not facts["statements"]):
-        return dict(result="unknown",quote="",reason="No Python submitted."),None,None,facts
-    e=codecheck.parse(code)["error"]
+        return dict(result="unknown",quote="",reason=WORDS["none_submitted"]),None,None,facts
+    e=STATIC.parse(code)["error"]
     if e:
         error="Line %s: %s"%(e["line"],e["msg"])
         return dict(result="gap",quote="",reason=error),error,e,facts
@@ -371,17 +392,18 @@ def syntax_check(code):
 def grade(review,factors,plan,code,syntax,facts,required):
     obs,graders={},{}
     for f in factors:
-        if f==SYNTAX:
+        if f==SYNTAX and syntax is not None:
             obs[f],graders[f]=syntax,"deterministic"
             continue
         o=review["observations"][f]
         if o["result"] not in ledger.OUTCOMES or not isinstance(o["reason"],str): raise ValueError()
         q=o.get("quote") if isinstance(o.get("quote"),str) else ""
+        if o["result"]!="unknown": q=courses.quoted(COURSE,q,plan,code) or ""
         o,graders[f]=dict(result=o["result"],quote=q,reason=o["reason"]),"ai_single"
-        if o["result"]!="unknown" and (not q or not (q in plan or q in code)):
+        if o["result"]!="unknown" and not q:
             o=dict(result="unknown",quote="",reason="evidence quote not found")
-        veto=codecheck.veto(SKILL_ID[f],facts,required) if o["result"]=="success" else None
-        if veto: o,graders[f]=dict(result=veto,quote="",reason=codecheck.veto_reason(SKILL_ID[f],veto)),"deterministic"
+        veto=STATIC.veto(SKILL_ID[f],facts,required) if STATIC and o["result"]=="success" else None
+        if veto: o,graders[f]=dict(result=veto,quote="",reason=STATIC.veto_reason(SKILL_ID[f],veto)),"deterministic"
         obs[f]=o
     return obs,graders
 
@@ -389,7 +411,7 @@ def assess(problem,factors,plan,code,skipped=False,drill=None,unread=False,refer
     """Grade one answer: the fields a saved turn gets from its review. Raises one of FAILED when the model gives nothing usable."""
     # The parser's verdict on syntax is fixed before the model is asked and is never overridden by it.
     syntax,error,parser,facts=syntax_check(code)
-    if drill is not None and syntax["result"]=="success" and codecheck.shows_construct(drill.get("tag"),facts) is False:
+    if STATIC and drill is not None and syntax["result"]=="success" and STATIC.shows_construct(drill.get("tag"),facts) is False:
         # A drill is about one construct. Text that parses without it shows nothing about that construct, either way.
         syntax=dict(result="unknown",quote="",reason="The Python parses, but the construct this drill is about is not in it.")
     if skipped:
@@ -398,15 +420,17 @@ def assess(problem,factors,plan,code,skipped=False,drill=None,unread=False,refer
         graders,feedback,error,parser=dict.fromkeys(obs,"deterministic"),"Skipped. Your study plan will cover this.",None,None
     elif unread:
         # The model could not grade this text. Only the parser's verdict is kept, and the rest is not counted.
-        obs={f:syntax if f==SYNTAX else dict(result="unknown",quote="",reason="This answer could not be graded.") for f in factors}
+        obs={f:syntax if f==SYNTAX and syntax is not None else dict(result="unknown",quote="",reason="This answer could not be graded.") for f in factors}
         graders,feedback=dict.fromkeys(obs,"deterministic"),"This answer could not be graded automatically, so it is not counted for or against you."
     else:
-        required={"py.recursion":"recursi" in problem.lower(),"py.object_state":"instance" in problem.lower() or "class" in problem.lower()}
+        required=COURSE.required(problem) if STATIC else {}
         for last in (False,True):
             try:
-                review=model.thorough().complete("asia_assess",RUBRIC,dict(dict(problem=problem,factors=factors,plan=plan,python=code,parser_error=error),
+                review=model.thorough().complete(COURSE.PURPOSE+"_assess",RUBRIC,dict({"problem":problem,"factors":factors,"plan":plan,COURSE.ANSWER_KEY:code,"parser_error":error},
                     **({"reference_solution":reference} if reference else {})))
                 obs,graders=grade(review,factors,plan,code,syntax,facts,required)
+                # A proof is quoted from TeX, and a quote that was retyped would lose a verdict: such a review is asked for once more too.
+                if not last and COURSE.ANSWER=="proof" and any(o["reason"]=="evidence quote not found" for o in obs.values()): raise ValueError()
                 feedback=review["feedback"]
                 if not isinstance(feedback,str) or not feedback.strip(): raise ValueError()
                 break
@@ -415,7 +439,7 @@ def assess(problem,factors,plan,code,skipped=False,drill=None,unread=False,refer
     gaps=[f for f in obs if obs[f]["result"]=="gap"]
     gap=dict(factor=SYNTAX,skill_id=SKILL_ID[SYNTAX],syntax_tag=parser["tag"],line=parser["line"]) if parser and SYNTAX in obs else dict(factor=gaps[0],skill_id=SKILL_ID[gaps[0]]) if gaps else None
     return dict(observations=obs,grader=graders,feedback=feedback,parser_error=error,gap=gap,grader_model=getattr(model,"model",None),rubric_version=RUBRIC_VERSION,
-        diagnosis=explain.diagnose({d:obs[f]["result"] for d,f in (("conceptual",ALGORITHM),("notation",SYNTAX)) if f in obs},"code"))
+        diagnosis=explain.diagnose({d:obs[f]["result"] for d,f in (("conceptual",ALGORITHM),("notation",SYNTAX)) if f in obs},SPEC.domain))
 
 def ask(call,*args):
     for attempt in range(1,PLAN_TRIES+1):
@@ -438,18 +462,23 @@ def once(table,turn,row,work):
             if now and json.loads(now[0]).get("created")==made: c.execute("INSERT OR REPLACE INTO %s VALUES (?,?)"%table,(turn,json.dumps(out)))
         return out
 
+def reference_of(task):
+    # The course's own model answer to a diagnostic task. It goes to the grader only, never to the page.
+    return COURSE.REFERENCE[task] if COURSE.REFERENCE and task<len(COURSE.REFERENCE) else None
+
 def marks_of(turn,row):
     """The grades of one diagnostic answer. They are kept apart from the answer until all ten can be released."""
-    answer=(row["problem"],[FACTORS[i] for i in TASKS[int(row["task_id"].split(":")[1])][2]],row["plan"],row["code"],row["skipped"])
+    task=int(row["task_id"].split(":")[1])
+    answer=(row["problem"],[FACTORS[i] for i in TASKS[task][2]],row["plan"],row["code"],row["skipped"])
     def work():
-        try: return ask(assess,*answer)
+        try: return ask(functools.partial(assess,reference=reference_of(task)),*answer)
         except FAILED as e:
             if isinstance(e,AIUnavailable) and not isinstance(e,AIUnusable): raise       # an outage: continue later from here
             return assess(*answer,unread=True)      # one answer must not block the other nine
     return once("marks",turn,row,work)
 
 def note_of(turn,row):
-    return once("plan_notes",turn,row,lambda:ask(python_plan.read,model.thorough(),row))
+    return once("plan_notes",turn,row,lambda:ask(functools.partial(python_plan.read,**OWN),model.thorough(),row))
 
 def look_ahead(turn,row):
     """Grade and read a diagnostic answer while the next question is being answered. The planning thread does whatever fails here."""
@@ -678,21 +707,21 @@ def build_plan():
         for f,v in posterior(estimates,time.time()).items()})
     if "map" not in body:
         save("map")
-        body["map"]=ask(python_plan.course_map,ai,evidence)
+        body["map"]=ask(functools.partial(python_plan.course_map,**OWN),ai,evidence)
     if "causes" not in body:
         save("causes")
-        body["causes"]=ask(python_plan.causes,ai,evidence,body["map"])
+        body["causes"]=ask(functools.partial(python_plan.causes,**OWN),ai,evidence,body["map"])
     known=(evidence,body["map"],body["causes"])
     if "plan" not in body:
         save("write")
-        body["plan"]=ask(python_plan.write,ai,*known)
+        body["plan"]=ask(functools.partial(python_plan.write,**OWN),ai,*known)
     if "issues" not in body:
         for n in range(1,python_plan.ROUNDS+1):
             save("check","round %d"%n)
-            issues=ask(python_plan.check,ai,*known,body["plan"])
+            issues=ask(functools.partial(python_plan.check,**OWN),ai,*known,body["plan"])
             if not issues: break
             save("check","round %d, making %d change%s"%(n,len(issues),"" if len(issues)==1 else "s"))
-            body["plan"]=ask(python_plan.write,ai,*known,body["plan"],issues)
+            body["plan"]=ask(functools.partial(python_plan.write,**OWN),ai,*known,body["plan"],issues)
         body["issues"]=issues           # what the last round changed. Kept for the record: it is written to the planner and may name an answer
     save("exercise",status="ready")     # from here the plan steers selection
     with db.transaction() as c:
@@ -750,12 +779,21 @@ def write_lesson(want,sid,rows,upcoming,plan_step):
         used=[l["approach"] for _,l in sorted(linked(c,"lessons",rows).items()) if l["skill"]==sid]
         note=bodies(c,"plan_notes").get(want["about"]) or {}
     about=rows[want["about"]] if want["about"] is not None else None
-    context=dict(skill=LABEL[sid],approach=teach.APPROACHES[want["approach"]],earlier_approaches=used,upcoming_exercise=upcoming,plan_step=plan_step,
-        learner_answer=None if about is None else dict(problem=about["problem"],plan=about["plan"],python=about["code"],said_not_known=bool(about.get("skipped")),
+    context=dict(skill=LABEL[sid],approach=teach.approaches(COURSE)[want["approach"]],earlier_approaches=used,upcoming_exercise=upcoming,plan_step=plan_step,
+        learner_answer=None if about is None else dict({"problem":about["problem"],"plan":about["plan"],COURSE.ANSWER_KEY:about["code"]},said_not_known=bool(about.get("skipped")),
             observation=(about.get("observations") or {}).get(LABEL[sid]),feedback=about.get("feedback"),confidence=about.get("confidence"),notes=note.get("difficulties")))
-    try: content=ask(teach.lesson,model.thorough(),context)
+    try: content=ask(functools.partial(teach.lesson,**OWN),model.thorough(),context)
     except FAILED: return None
     return content and dict(skill=sid,approach=want["approach"],evidence=want["evidence"],reason=want["reason"],content=content,stage="predict",prediction="",tries=[])
+
+def recent(rows,focus):
+    """The problems a new exercise must differ from: the last five and, for proofs, the first check and the last five set for the same skill."""
+    last=[r["problem"] for r in rows[-5:]]
+    if COURSE.ANSWER!="proof": return last
+    # A proof exercise is easily a problem of the first check with one constant changed, long after it was set.
+    first=[r["problem"] for i,r in enumerate(rows) if task_of(i,r).startswith("task:")]
+    same=[r["problem"] for i,r in enumerate(rows) if not task_of(i,r).startswith("task:") and aimed(rows,i)==SKILL_ID.get(focus)]
+    return list(dict.fromkeys(first+same[-5:]+last))
 
 def write_exercise():
     # Generate the exercise a saved decision asked for. Never grades; safe to retry.
@@ -771,14 +809,14 @@ def write_exercise():
     turn=len(rows)-1
     title,factors,focus,drill=exercise(why)
     # After an exam-practice turn the generator is not shown that turn's verdicts, so the exercise cannot hint at them.
-    context=dict(focus=focus,observations=None if rows[-1].get("mode")=="exam" else rows[-1].get("observations"),recent=[r["problem"] for r in rows[-5:]],course=[t[0] for t in TASKS],kind=why["kind"])
+    context=dict(focus=focus,observations=None if rows[-1].get("mode")=="exam" else rows[-1].get("observations"),recent=recent(rows,focus),course=[t[0] for t in TASKS],kind=why["kind"])
     if why.get("rule")=="plan":
         with db.connect() as c: step=stored_plan(c,"id=%d"%why["detail"]["plan_id"])["plan"]["steps"][why["detail"]["plan_step"]]
         context["plan_step"]=dict({k:step[k] for k in ("title","goal","practice")},unit=next(u for u in UNITS if u["id"]==step["unit"]))
     if drill:
         tag=(why.get("detail") or {}).get("tag") or "other"
-        context.update(tag=tag,construct=codecheck.CONSTRUCT.get(tag,codecheck.CONSTRUCT["other"]))
-    made=teach.exercise(model.thorough(),DRILL if drill else PRACTICE,context,why["skill_id"],focus)
+        context.update(tag=tag,construct=COURSE.CONSTRUCT.get(tag,COURSE.CONSTRUCT["other"]))
+    made=teach.exercise(model.thorough(),DRILL if drill else PRACTICE,context,why["skill_id"],focus,**OWN)
     want=(why.get("detail") or {}).get("lesson")
     lesson=write_lesson(want,why["skill_id"],rows,made["task"],context.get("plan_step")) if want else None
     with db.transaction() as c:
@@ -792,7 +830,15 @@ def write_exercise():
 
 @app.get("/")
 def home():
-    return FileResponse(ROOT/"python_tutor.html")
+    if COURSE_ID=="python": return FileResponse(ROOT/"python_tutor.html")
+    # One page for every course. Its fixed text is the Python course's; the course name is put in here and the page asks /course for the rest.
+    return HTMLResponse((ROOT/"python_tutor.html").read_text(encoding="utf-8").replace("Python programming",html.escape(SPEC.title)))
+
+@app.get("/course")
+def course():
+    """What the page needs to know about the course. The grading prompt and the model answers stay on the server."""
+    return dict(id=COURSE_ID,title=SPEC.title,answer=COURSE.ANSWER,editor=COURSE.EDITOR,format=COURSE.FORMAT,
+        words={k:WORDS[k] for k in courses.PAGE_WORDS},symbols=[list(pair) for pair in COURSE.SYMBOLS])
 
 @app.get("/health")
 def health():
@@ -811,10 +857,25 @@ def shared(name):
     app.get("/"+name)(send)
 for _name in ("shell.js","theme.css","mark.svg"): shared(_name)
 
+KATEX=ROOT/"web"/"vendor"/"katex"
+
+def katex_file(folder,name):
+    # Only a name the folder lists is served, so no path can be made up.
+    if not folder.is_dir() or name not in [p.name for p in folder.iterdir() if p.is_file()]: raise HTTPException(404,"Not found.")
+    return FileResponse(folder/name,headers={"Cache-Control":"no-cache"})
+
+@app.get("/katex/{name}")
+def katex(name:str):
+    return katex_file(KATEX,name)
+
+@app.get("/katex/fonts/{name}")
+def katex_font(name:str):
+    return katex_file(KATEX/"fonts",name)
+
 @app.post("/format")
 def format_code(c:Code):
     # Layout only: text the parser rejects is never touched, and Black checks that the syntax tree is unchanged.
-    if not codecheck.parse(c.code)["ok"]: return dict(code=None)
+    if not COURSE.FORMAT or not codecheck.parse(c.code)["ok"]: return dict(code=None)
     try: text=black.format_file_contents(c.code,fast=False,mode=black.Mode())
     except black.NothingChanged: text=c.code
     except Exception: return dict(code=None)     # Black rejects some unusual valid code; formatting is optional
@@ -866,8 +927,8 @@ def hint(h:Hint):
     save_draft(h.turn,plan=h.plan,code=h.code,mode=h.mode)
     try:
         level=HINT_LEVELS[min(len(s["hints"]),len(HINT_LEVELS)-1)]
-        text=model.complete("asia_hint",HINT+HINT_STYLE[h.mode]+level,dict(problem=s["prompt"],factors=s["factors"],plan=h.plan,python=h.code,parser_error=syntax_check(h.code)[1],mode=h.mode,
-            earlier_hints=s["hints"]))["hint"]
+        text=model.complete(COURSE.PURPOSE+"_hint",HINT+HINT_STYLE[h.mode]+level,{"problem":s["prompt"],"factors":s["factors"],"plan":h.plan,COURSE.ANSWER_KEY:h.code,"parser_error":syntax_check(h.code)[1],"mode":h.mode,
+            "earlier_hints":s["hints"]})["hint"]
         if not isinstance(text,str) or not text.strip():raise ValueError()
     except FAILED as e:raise HTTPException(503,"Hint unavailable. Your answers are saved. Retry.") from e
     with core().transaction() as c:
@@ -888,7 +949,7 @@ def answer(a:Answer):
     s=snapshot()
     if a.turn!=s["turn"]: raise HTTPException(409,"This exercise has already been submitted. Reload to resume.")
     if s["practice_pending"]: raise HTTPException(409,"Your last attempt is saved and the next exercise is not ready. Prepare it first.")
-    if not a.skip and not (a.plan.strip() or a.code.strip()): raise HTTPException(422,"Enter a plan or some Python.")
+    if not a.skip and not (a.plan.strip() or a.code.strip()): raise HTTPException(422,WORDS["empty_answer"])
     asked=s["diagnostic"]=="questions"
     mode="independent" if asked else a.mode
     save_draft(a.turn,plan=a.plan,code=a.code,assisted=a.assisted,mode=mode)
@@ -932,10 +993,11 @@ def revise(r:Revision):
         rows=load(c)
         if r.turn>=len(rows) or not released(rows,r.turn): raise HTTPException(409,"This answer cannot be revised now. Reload to resume.")
         reference=(linked(c,"prepared",rows).get(r.turn) or {}).get("solution")
-    if not (r.plan.strip() or r.code.strip()): raise HTTPException(422,"Enter a plan or some Python.")
+    if not (r.plan.strip() or r.code.strip()): raise HTTPException(422,WORDS["empty_answer"])
     row=rows[r.turn]
     task=task_of(r.turn,row)
     factors=[FACTORS[i] for i in TASKS[int(task.split(":")[1])][2]] if task.startswith("task:") else list(row["observations"])
+    if task.startswith("task:"): reference=reference_of(int(task.split(":")[1])) or reference
     drill=((rows[r.turn-1].get("why") or {}).get("detail") or {}) if row.get("kind")=="notation_drill" else None
     try: marks=assess(row["problem"],factors,r.plan,r.code,drill=drill,reference=reference)
     except FAILED as e:raise HTTPException(503,"Review unavailable. Your new version is still in the editor. Retry.") from e
@@ -970,7 +1032,7 @@ def lesson_step(l:LessonStep):
     if l.step=="predict": change=dict(stage="check",prediction=l.text.strip())
     elif l.step=="check":
         if not l.text.strip(): raise HTTPException(422,"Fill in the blanks first.")
-        try: mark=teach.grade(model.thorough(),lesson["content"]["check"],l.text)
+        try: mark=teach.grade(model.thorough(),lesson["content"]["check"],l.text,**OWN)
         except FAILED as e:raise HTTPException(503,"Review unavailable. Your work is still in the editor. Retry.") from e
     else: change=dict(stage="done",skipped=l.step=="skip")
     with db.transaction() as c:
@@ -998,4 +1060,4 @@ def reset(r:Reset):
 if __name__=="__main__":
     import uvicorn
     local_only=True
-    uvicorn.run(app,host="127.0.0.1",port=8766)
+    uvicorn.run(app,host="127.0.0.1",port=8766 if COURSE_ID=="python" else 8767)

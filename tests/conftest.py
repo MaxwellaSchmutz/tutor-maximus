@@ -31,7 +31,7 @@ if not (REAL_DATA and os.environ.get("TUTOR_DATA_DIR")):
     os.environ["TUTOR_DATA_DIR"] = str(SCRATCH / "data")
 os.environ["TUTOR_ENV_FILE"] = str(SCRATCH / "empty.env")
 os.environ["PYTHON_TUTOR_DB"] = str(SCRATCH / "python" / "asia_tutor.sqlite3")
-for _name in ("ASIA_TUTOR_DB", "TUTOR_GATEWAY", "PYTHON_TUTOR_URL", "TUTOR_ACCOUNTS", "TUTOR_OWNER_NAME", "TUTOR_LEARNER_NAME", "TUTOR_LEARNER_PASSWORD"):
+for _name in ("ASIA_TUTOR_DB", "TUTOR_GATEWAY", "PYTHON_TUTOR_URL", "TUTOR_COURSE", "TUTOR_COURSE_DB", "MATH_LOOP_URL", "TUTOR_ACCOUNTS", "TUTOR_OWNER_NAME", "TUTOR_LEARNER_NAME", "TUTOR_LEARNER_PASSWORD"):
     os.environ.pop(_name, None)      # the developer's shell must not reach a test
 # The supplied-history folder holds a private chat export that Conversation.initialize would copy into
 # every math290 test database. Only the opt-in real-data run may read it.

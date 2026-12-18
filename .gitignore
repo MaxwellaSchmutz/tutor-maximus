@@ -85,3 +85,8 @@
 !/tests/test_backup.py
 !/tests/live_vision_model.py
 !/tests/test_evidence_flow.py
+!/tests/test_math_loop.py
+!/tests/test_python_frozen.py
+!/tests/loop_engine.py
+!/tests/loop_course_stub.py
+!/tests/test_course_proofs290.py

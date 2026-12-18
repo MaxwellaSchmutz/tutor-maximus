@@ -42,6 +42,11 @@ fieldset{border:0;padding:0;margin:18px 0 0}legend{font-weight:600;padding:0;mar
 .plan details{border-top:1px solid var(--line);padding:11px 0}.plan summary{color:var(--text);font-weight:600}
 dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:26px 30px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface);color:inherit;box-shadow:var(--shadow)}dialog::backdrop{background:var(--scrim)}
 #drawer{margin:0 0 0 auto;width:min(620px,100vw);max-width:100vw;height:100vh;max-height:100vh;border-radius:0;border-width:0 0 0 1px;padding:0 28px 40px}#drawer>.top{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;padding:18px 0 12px;background:var(--surface);border-bottom:1px solid var(--line);margin-bottom:18px}#drawer>.top form{margin-left:auto}.tab[aria-pressed=true]{background:var(--raised);border-color:var(--accent)}
+/* A course whose answers are mathematics: a plain box, a row of symbols above it and the typeset text below it. */
+.ide.math textarea{min-height:240px;font:inherit;line-height:1.6}.ide.math.short textarea{min-height:150px}
+.symbols{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 6px}.symbols button{min-height:34px;min-width:36px;padding:2px 8px;font-size:16px;font-weight:400}
+.preview,.proof{white-space:pre-wrap;overflow-wrap:anywhere;border-radius:var(--r-m);padding:10px 14px;margin:8px 0}.preview{border:1px dashed var(--edge);min-height:46px}.proof{background:var(--well);border:1px solid var(--line)}
+.preview:empty::before{content:"What you type is shown here as it will be read.";color:var(--muted)}
 @media(max-width:600px){main,.head{padding-left:14px;padding-right:14px}.card{padding:18px 16px}#drawer{padding:0 16px 32px}#drawer>.top{flex-wrap:wrap}.tag{width:78px}.steps{font-size:13px}}
 </style>
 <body data-course="Python programming">
@@ -75,6 +80,8 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding
 <script>
 const el=id=>document.getElementById(id);
 let state,timer,poll,loading=false;
+// The page's own text is the Python course's. Another course sends its words (GET course); MATH is a course answered in mathematics.
+let course={id:'python',editor:'code',format:true,words:{},symbols:[]},MATH=false,KEY='asia-',SHORT='Your Python';
 
 // --- small helpers
 function line(parent,text,tag='p',cls){const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;parent.append(node);return node}
@@ -82,28 +89,51 @@ function line(parent,text,tag='p',cls){const node=document.createElement(tag);no
 function rich(parent,text,tag='p'){for(const part of String(text||'').split(/(```[\s\S]*?```)/)){if(part.startsWith('```')){line(line(parent,'','pre'),part.slice(3,-3).replace(/^(python)?\n/,'').trimEnd(),'code');continue}
  for(const para of part.split(/\n{2,}/)){if(!para.trim())continue;const box=line(parent,'',tag,'wrap');for(const bit of para.trim().split(/(`[^`\n]+`)/))if(bit.startsWith('`')&&bit.length>2)line(box,bit.slice(1,-1),'code');else box.append(bit)}}}
 function fact(parent,name,text){let p=line(parent,' '+text);let b=document.createElement('b');b.textContent=name+':';p.prepend(b)}
-function listing(parent,code){if(!code)return;if(window.Editor)Editor.show(parent,code);else line(parent,code,'pre')}
+function listing(parent,code){if(!code)return;if(MATH)line(parent,code,'div','proof');else if(window.Editor)Editor.show(parent,code);else line(parent,code,'pre')}
+function idea(parent,text){line(parent,text,MATH?'div':'pre',MATH?'proof':'')}
 function day(t){return new Date(t*1000).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}
-// Without the editor script the plain textarea still works.
-function editorOn(id,label,onCursor,onFormat){return window.Editor?Editor.attach(el(id),{label,onCursor:onCursor||(()=>{}),onFormat:onFormat||(()=>{})}):{load:t=>el(id).value=t,replace:t=>el(id).value=t,focus:()=>el(id).focus()}}
+// Without the editor script the plain textarea still works. Mathematics is always typed in the plain textarea.
+function editorOn(id,label,onCursor,onFormat){if(MATH)return {load:t=>{el(id).value=t;preview(id)},replace:t=>{el(id).value=t;preview(id)},focus:()=>el(id).focus()};
+ return window.Editor?Editor.attach(el(id),{label,onCursor:onCursor||(()=>{}),onFormat:onFormat||(()=>{})}):{load:t=>el(id).value=t,replace:t=>el(id).value=t,focus:()=>el(id).focus()}}
 async function send(path,body){let r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});let s=await r.json();if(!r.ok)throw Error(typeof s.detail==='string'?s.detail:'Check the length of your answer.');return s}
 async function getState(){return await(await fetch('state')).json()}
 // Runs work with its buttons off and a note showing. An error replaces the note and everything typed stays.
 async function busy(note,text,buttons,work){note.textContent=text;note.classList.toggle('busy',!!text);for(let b of buttons)b.disabled=true;let said='';try{await work()}catch(e){said=e.message}for(let b of buttons)b.disabled=false;note.classList.remove('busy');note.textContent=said;return !said}
 
-// --- editors
-const ide=editorOn('code','Your Python attempt',(l,c)=>el('cursor').textContent='Ln '+l+', Col '+c,tidy),fixer=editorOn('fixcode','Your Python, new version'),filler=editorOn('fillcode','The code to complete');
+// --- mathematics: KaTeX from katex/ shows what is typed and what the tutor writes. Without it the page works with the text as typed.
+const BOXES=['code','fixcode','fillcode'],TEX={delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true},{left:'$',right:'$',display:false},{left:'\\(',right:'\\)',display:false}],throwOnError:false,errorColor:'var(--bad)',ignoredClasses:['preview','raw'],
+ preProcess:tex=>tex.replace(/_{3,}/g,'\\_\\_\\_')};     // a blank of a fill-in inside a formula: as typed it is not valid TeX
+function typeset(node){if(window.renderMathInElement)try{renderMathInElement(node,TEX)}catch(e){}}
+function preview(id){let box=el(id+'view');if(!box)return;box.textContent=el(id).value;typeset(box)}
+function mathBoxes(){document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'katex/katex.min.css'}));
+ const load=(src,then)=>document.head.append(Object.assign(document.createElement('script'),{src,onload:then}));
+ load('katex/katex.min.js',()=>load('katex/auto-render.min.js',()=>{typeset(document.body);BOXES.forEach(preview)}));
+ for(let id of BOXES){let box=el(id),frame=box.closest('.ide'),keys=document.createElement('div'),view=document.createElement('div'),wait;frame.classList.add('math');for(let b of frame.querySelectorAll('.bar'))b.hidden=true;box.spellcheck=true;
+  keys.className='symbols raw';keys.setAttribute('role','group');keys.setAttribute('aria-label','Insert a symbol');
+  for(let [shown,put] of course.symbols){let b=line(keys,shown,'button','quiet');b.type='button';b.title=put.trim();b.onclick=()=>{box.focus();box.setRangeText(put,box.selectionStart,box.selectionEnd,'end');box.dispatchEvent(new Event('input',{bubbles:true}))}}
+  let note=document.createElement('p');note.className='small raw';note.textContent='Type mathematics between $ signs, for example $f(a)=f(b)$.';frame.before(note,keys);
+  view.className='preview';view.id=id+'view';view.setAttribute('aria-label','How it reads');frame.after(view);box.addEventListener('input',()=>{clearTimeout(wait);wait=setTimeout(()=>preview(id),150)})}
+ // Everything the tutor writes is typeset when it is put on the page. Quotes of the learner's own text stay as typed.
+ let soon;new MutationObserver(list=>{if(list.every(m=>(m.target.nodeType===1?m.target:m.target.parentElement)?.closest('.katex,.preview')))return;clearTimeout(soon);soon=setTimeout(()=>typeset(document.body),0)}).observe(document.body,{childList:true,subtree:true,characterData:true})}
+
+// --- the course and its editors
+let ide,fixer,filler;
+function setup(c){if(c&&c.id&&c.id!=='python'){course=c;KEY=c.id+'-';READ=KEY+'read';MATH=c.editor==='math';let w=c.words;SHORT=w.answer_short;
+  document.querySelector('label[for=plan]').textContent=w.plan_label;document.querySelector('label[for=code]').textContent=w.answer_label;document.querySelector('label[for=fixcode]').textContent=w.answer_short;
+  el('fillcode').setAttribute('aria-label',w.fill_label);el('code').setAttribute('aria-label',w.answer_label);el('fixcode').setAttribute('aria-label',w.answer_new);
+  el('intro').querySelector('li').textContent='Write your idea, your answer, or both. Notes are fine; work on your own.';if(MATH)mathBoxes()}
+ let w=course.words;ide=editorOn('code',w.answer_label||'Your Python attempt',(l,c)=>el('cursor').textContent='Ln '+l+', Col '+c,tidy);fixer=editorOn('fixcode',w.answer_new||'Your Python, new version');filler=editorOn('fillcode',w.fill_label||'The code to complete')}
 function formatNote(text){el('formatted').textContent=state&&state.diagnostic?'':text}
-async function tidy(asked){let code=el('code').value;if(!code.trim())return;try{let r=await send('format',{code});if(el('code').value!==code)return;if(r.code===null){if(asked)formatNote('Cannot format this yet');return}ide.replace(r.code);formatNote('Formatted')}catch(e){if(asked)formatNote('Formatting is unavailable')}}
+async function tidy(asked){let code=el('code').value;if(!course.format||!code.trim())return;try{let r=await send('format',{code});if(el('code').value!==code)return;if(r.code===null){if(asked)formatNote('Cannot format this yet');return}ide.replace(r.code);formatNote('Formatted')}catch(e){if(asked)formatNote('Formatting is unavailable')}}
 el('format').onclick=()=>tidy(true);
 document.querySelector('label[for=code]').onclick=()=>ide.focus();
 
 // --- what is typed in a lesson or a fix stays in this browser until it is sent
-const note=id=>'asia-typed-'+id+'-'+state.turn+'-'+(state.history.at(-1)?.created||0),typed=id=>localStorage.getItem(note(id))||'',sent=(...ids)=>ids.forEach(id=>localStorage.removeItem(note(id)));
+const note=id=>KEY+'typed-'+id+'-'+state.turn+'-'+(state.history.at(-1)?.created||0),typed=id=>localStorage.getItem(note(id))||'',sent=(...ids)=>ids.forEach(id=>localStorage.removeItem(note(id)));
 for(let id of ['guess','fillcode','fixplan','fixcode'])el(id).addEventListener('input',()=>{if(state&&!loading)localStorage.setItem(note(id),el(id).value)});
 
 // --- which screen: one thing at a time
-const last=()=>state.history.at(-1),READ='asia-read';
+const last=()=>state.history.at(-1);let READ='asia-read';
 function unread(){let r=last();return !!r&&localStorage.getItem(READ)!==String(r.created)}
 function screen(){let s=state,first=last()?.kind==='entrance';
  if(s.diagnostic==='questions')return 'exercise';
@@ -156,9 +186,9 @@ function skillCard(s){let box=el('skillcard');box.replaceChildren();line(box,'Wh
  line(box,'Dots run from oldest to newest. Filled: solved alone. Ring: a gap. Small: recorded but not counted, because of help, a repeat or an uncertain grade.','p','small');
  if(s.calibration){line(box,'How well you judge yourself','h3');for(let c of s.calibration)line(box,'When you said '+({guessing:'guessing',unsure:'unsure',fairly:'fairly sure',certain:'certain'})[c.confidence]+': '+c.right+' of '+c.answers+' right.')}
  if(s.sealed)line(box,'Exam practice: these estimates and the next exercise do not use your last attempt until you submit the next one.','p','small');
- line(box,'Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints). '+s.disclaimer+'.','p','small')}
+ line(box,(MATH?'Observed independent success (AI-graded; help is self-reported or recorded from hints). ':'Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints). ')+s.disclaimer+'.','p','small')}
 function pastCard(s){let box=el('pastcard');box.replaceChildren();if(!s.history.length)line(box,'Nothing yet.');for(let r of [...s.history].reverse()){let d=line(box,'','details','skill');line(d,(r.turn+1)+'. '+r.problem.slice(0,90)+(r.problem.length>90?'…':''),'summary');
- d.ontoggle=()=>{if(d.dataset.full)return;d.dataset.full=1;rich(d,r.problem);if(r.plan){line(d,'Your idea','div','label');line(d,r.plan,'pre')}if(r.code){line(d,'Your Python','div','label');listing(line(d,'','div','code'),r.code)}judged(d,r);
+ d.ontoggle=()=>{if(d.dataset.full)return;d.dataset.full=1;rich(d,r.problem);if(r.plan){line(d,'Your idea','div','label');idea(d,r.plan)}if(r.code){line(d,SHORT,'div','label');listing(line(d,'','div','code'),r.code)}judged(d,r);
   for(let v of r.beside?.revisions||[])version(d,v);let l=r.beside?.lesson;if(l){let x=line(d,'','details');line(x,'The lesson before it: '+l.title,'summary');explained(x,l);line(x,'Fill in the blanks, completed','div','label');rich(x,l.check.task);listing(line(x,'','div','code'),l.check.solution)}}}}
 function openDrawer(id){for(let x of ['plancard','skillcard','pastcard'])el(x).hidden=x!==id;for(let b of document.querySelectorAll('.tab'))b.setAttribute('aria-pressed',b.dataset.tab===id);if(!el('drawer').open)el('drawer').showModal();document.querySelector('.tab[data-tab='+id+']').focus();el('drawer').scrollTop=0}
 for(let b of document.querySelectorAll('[data-open]'))b.onclick=()=>openDrawer(b.dataset.open);for(let b of document.querySelectorAll('.tab'))b.onclick=()=>openDrawer(b.dataset.tab);
@@ -173,7 +203,7 @@ function judged(box,r){if(r.withheld){line(box,'Exam practice: feedback on this 
  let notes=r.beside?.notes||[];if(notes.length)line(box,'A closer look','h3');for(let n of notes){let d=line(line(box,'','div','mark'),'','div');quoted(d,n.quote);rich(d,n.what);line(d,'Likely cause: '+n.likely_cause,'p','small')}
  if(r.condition&&Object.values(r.observations).some(o=>o.result!=='unknown'))line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
  if(['fairly','certain'].includes(r.confidence)&&Object.values(r.observations).some(o=>o.result==='gap'))line(box,'You were sure of this one, so it is worth a second look: something you trust may not be quite right.','p','small')}
-function version(box,v){let d=line(box,'','div','card');line(d,'Your new version','h3');if(v.plan)line(d,v.plan,'pre');listing(line(d,'','div','code'),v.code);judged(d,v)}
+function version(box,v){let d=line(box,'','div','card');line(d,'Your new version','h3');if(v.plan)idea(d,v.plan);listing(line(d,'','div','code'),v.code);judged(d,v)}
 function reviewScreen(){let s=state,r=last(),seen=Object.entries(r.observations||{}),gaps=seen.filter(([,o])=>o.result==='gap').map(([f])=>f),tried=r.beside?.revisions||[];
  el('verdict').textContent=r.withheld?'Saved':r.skipped?'Noted':gaps.length?'Not quite yet: '+gaps.join(', '):seen[0]?.[1].result==='success'?'This works':'Not judged';      // the first is the skill the exercise was for
  el('feedback').replaceChildren();judged(el('feedback'),r);
@@ -210,7 +240,7 @@ el('fill').onsubmit=async e=>{e.preventDefault();if(await step('check',el('fillc
 el('closelesson').onclick=()=>step('close','','');el('skiplesson').onclick=()=>step('skip','','');
 
 // --- the exercise
-function draftKey(){return 'asia-turn-'+state.turn+'-'+(last()?.created||0)}
+function draftKey(){return KEY+'turn-'+state.turn+'-'+(last()?.created||0)}
 // The newer of the copy on the server and the one in this browser: after an outage the local one is ahead.
 function newest(s){let mine=JSON.parse(localStorage.getItem(draftKey())||'null');return mine&&(!s.draft||(mine.at||0)>(s.draft_at||0))?mine:s.draft||{}}
 function fields(){return {turn:state.turn,plan:el('plan').value,code:el('code').value,assisted:el('help').checked,mode:el('mode').value}}
@@ -231,5 +261,5 @@ async function submit(skip){if(!state||el('send').disabled)return;let key=draftK
 el('attempt').onsubmit=e=>{e.preventDefault();submit(false)};
 el('attempt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat){e.preventDefault();e.stopPropagation();submit(false)}},true);
 el('skip').onclick=()=>{if(!(el('plan').value+el('code').value).trim()||confirm('Leave this question? What you wrote is saved but will not be graded.'))submit(true)};
-getState().then(show).catch(()=>el('phase').textContent='Could not open the session. Refresh to retry.');
+Promise.all([fetch('course').then(r=>r.ok?r.json():null).catch(()=>null),getState()]).then(([c,s])=>{setup(c);show(s)}).catch(()=>el('phase').textContent='Could not open the session. Refresh to retry.');
 </script></html>

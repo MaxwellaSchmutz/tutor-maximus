@@ -5,6 +5,7 @@ not write, a turn that was not supplied, or an unknown skill or course unit neve
 The plan orders practice; it never changes evidence or estimates. python_tutor.py stores the
 output of every stage, so a build that stops continues where it was.
 """
+from . import course_python, courses
 from .course_python import FACTORS, UNITS
 
 STAGES = (("grade", "Grading your answers"),
@@ -43,28 +44,45 @@ def _turns(value, known):
     return sorted({t for t in (value if isinstance(value, list) else []) if type(t) is int and t in known})
 
 
-def read(ai, row):
+def _of(course):
+    """(skills, units, purpose prefix, prompts by name, key of the answer) for a course; None is the Python course."""
+    if course is None:
+        from . import course_python as course
+        factors, units = FACTORS, UNITS
+    else:
+        factors, units = course.FACTORS, course.UNITS
+    prompts = globals()
+    if course.ANSWER == "proof":
+        from . import courses, proof_prompts
+        prompts = {name: courses.fill(getattr(proof_prompts, name), course) for name in ("READ", "MAP", "CAUSES", "WRITE", "CHECK")}
+    return factors, units, course.PURPOSE + "_plan_", prompts, course.ANSWER_KEY
+
+
+def read(ai, row, course=None):
     """Notes on one graded answer."""
+    FACTORS, _, purpose, prompts, key = _of(course)
+    of = course or course_python
     if row.get("skipped"):
         return dict(strengths=[], difficulties=[], missing=[], summary="You said you do not know how to do this one yet.", skipped=True)
     plan, code = row["plan"], row["code"]
-    out = ai.complete("asia_plan_read", READ, dict(
-        skills=FACTORS, problem=row["problem"], plan=plan, python=code, parser_error=row.get("parser_error"),
-        condition=row.get("condition"), confidence=row.get("confidence"), grader_observations=row.get("observations")))
+    out = ai.complete(purpose + "read", prompts["READ"], {
+        "skills": FACTORS, "problem": row["problem"], "plan": plan, key: code, "parser_error": row.get("parser_error"),
+        "condition": row.get("condition"), "confidence": row.get("confidence"), "grader_observations": row.get("observations")})
 
     def quoted(items, *fields):
         kept = []
         for item in _list(items):
-            quote = item.get("quote")
-            if item.get("skill") in FACTORS and isinstance(quote, str) and quote.strip() and (quote in plan or quote in code):
+            quote = courses.quoted(of, item.get("quote"), plan, code)
+            if item.get("skill") in FACTORS and quote:
                 kept.append(dict(skill=item["skill"], quote=quote[:400], **{f: _text(item.get(f)) for f in fields}))
         return kept
     return dict(strengths=quoted(out["strengths"], "point"), difficulties=quoted(out["difficulties"], "what", "likely_cause"),
                 missing=[_text(m) for m in _list(out["missing"])], summary=_text(out["summary"]))
 
 
-def course_map(ai, evidence):
-    out = ai.complete("asia_plan_map", MAP, dict(units=UNITS, **evidence))
+def course_map(ai, evidence, course=None):
+    _, UNITS, purpose, prompts, _ = _of(course)
+    out = ai.complete(purpose + "map", prompts["MAP"], dict(units=UNITS, **evidence))
     known = {n["turn"] for n in evidence["notes"]}
     found = {u.get("unit"): u for u in _list(out["units"])}
     units = []
@@ -81,8 +99,9 @@ def course_map(ai, evidence):
     return units
 
 
-def causes(ai, evidence, units):
-    out = ai.complete("asia_plan_causes", CAUSES, dict(skills=FACTORS, course_map=units, **evidence))
+def causes(ai, evidence, units, course=None):
+    FACTORS, _, purpose, prompts, _ = _of(course)
+    out = ai.complete(purpose + "causes", prompts["CAUSES"], dict(skills=FACTORS, course_map=units, **evidence))
     known = {n["turn"] for n in evidence["notes"]}
     found = []
     for item in _list(out["causes"]):
@@ -92,13 +111,22 @@ def causes(ai, evidence, units):
     return found[:5]
 
 
-def write(ai, evidence, units, found, draft=None, issues=()):
-    out = ai.complete("asia_plan_write", WRITE, dict(
+def write(ai, evidence, units, found, draft=None, issues=(), course=None):
+    FACTORS, UNITS, purpose, prompts, _ = _of(course)
+    unit_ids = tuple(u["id"] for u in UNITS)
+    out = ai.complete(purpose + "write", prompts["WRITE"], dict(
         skills=FACTORS, units=UNITS, course_map=units, causes=found, previous_draft=draft, issues=list(issues), **evidence))
     known = {n["turn"] for n in evidence["notes"]}
     steps = []
+    # A proof plan names units by title in its sentences and lists kinds of practice. A model then sometimes puts the
+    # title in the unit field, or the kinds in a list: both are read as meant.
+    proof = course is not None and course.ANSWER == "proof"
+    titles = {u["title"]: u["id"] for u in UNITS} if proof else {}
     for s in _list(out["steps"]):
-        if s.get("skill") not in FACTORS or s.get("unit") not in UNIT_IDS:
+        if proof and isinstance(s, dict):
+            s = dict(s, unit=titles.get(s.get("unit"), s.get("unit")),
+                     practice=" ".join(s["practice"]) if isinstance(s.get("practice"), list) and all(isinstance(x, str) for x in s["practice"]) else s.get("practice"))
+        if s.get("skill") not in FACTORS or s.get("unit") not in unit_ids:
             raise ValueError("unknown skill or unit")
         study = [_text(x) for x in _list(s.get("study"))]
         if not study:
@@ -110,13 +138,14 @@ def write(ai, evidence, units, found, draft=None, issues=()):
     return dict(summary=_text(out["summary"], 3000), steps=steps)
 
 
-def check(ai, evidence, units, found, plan):
+def check(ai, evidence, units, found, plan, course=None):
     """What must change in the plan: coverage checked here, the rest by a separate model call."""
+    _, UNITS, purpose, prompts, _ = _of(course)
     skills = {s["skill"] for s in plan["steps"]}
     covered = {s["unit"] for s in plan["steps"]}
     issues = [f"No step works on {c['skill']}, which is behind '{c['title']}'." for c in found if c["skill"] not in skills]
     issues += [f"No step covers the unit '{u['title']}', which is marked as a gap." for u in units if u["status"] == "gap" and u["unit"] not in covered]
-    out = ai.complete("asia_plan_check", CHECK, dict(units=UNITS, course_map=units, causes=found, plan=plan, **evidence))
+    out = ai.complete(purpose + "check", prompts["CHECK"], dict(units=UNITS, course_map=units, causes=found, plan=plan, **evidence))
     if type(out["ok"]) is not bool:
         raise ValueError("no verdict")
     reported = [_text(i) for i in _list(out["issues"])]
