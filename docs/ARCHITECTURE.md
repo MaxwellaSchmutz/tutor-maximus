@@ -75,7 +75,7 @@ flowchart TD
     F -- POST /api/login --> S
     S -- yes --> H[Your courses: cards from GET /api/home]
     H -- workspace account --> W["/workspace?course=id: chat, upload, practice"]
-    H -- python account --> P["/python/: Python practice"]
+    H -- python account --> P["/python/: Python programming"]
     W --> O[Sign out: POST /api/logout]
     P --> O
     O --> F
@@ -95,7 +95,7 @@ flowchart LR
 - Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database; space `python` is the Python course service. A session row stores the account name; a row without one is signed out.
 - A `python` session gets 403 on the workspace API (`/api/*` except `/api/home`, `/api/me`, `/api/logout`; `/v1/*`; `/assessment-imports*`). A `workspace` session gets 403 on `/python/*`.
 - Gateway: `/python/{path}` is forwarded to `PYTHON_TUTOR_URL` with method, query, body, Host and Origin kept. Only proxied HTML may run inline script; every other page keeps `script-src 'self'`.
-- With `TUTOR_GATEWAY=1` the Python service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. `/health` stays open for the container check and returns no learner data.
+- With `TUTOR_GATEWAY=1` the Python service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. With `TUTOR_GATEWAY_KEY` set on both services the header must carry that value. `/health` stays open for the container check and returns no learner data.
 - `web/shell.js` and `web/theme.css` give every page the same header, colours, buttons and cards. The Python service serves its own copies of them from `web/` by relative URL.
 
 ## Python tutor (`python_tutor.py`)
@@ -139,7 +139,7 @@ The plan orders practice only. Syntax drills, unaided rechecks and due reviews s
 
 ## Storage and failure rules
 
-- New tables only (`CREATE TABLE IF NOT EXISTS`). The one change to an existing table is the added `sessions.account` column.
+- New tables only (`CREATE TABLE IF NOT EXISTS`). No existing table is changed: named sessions are in `account_sessions`, and the older `sessions` table is left unused.
 - Learner rows are never deleted or rewritten. Corrections are appended events.
 - Every repeatable write is keyed by an event id or turn number; a replay returns the stored result or 409.
 - Provider failure: the Python tutor returns 503 and keeps the draft; the chat stores the request for retry.

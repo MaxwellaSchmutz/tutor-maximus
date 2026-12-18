@@ -16,7 +16,7 @@ python app.py                     # the site: sign-in, course list, workspace. h
 python python_tutor.py            # Python tutor on its own, http://127.0.0.1:8766
 ~~~
 
-With `TUTOR_PASSWORD` empty the site opens without sign-in, on loopback only. With it set, `/` is the sign-in page. Two accounts by default: the owner (`TUTOR_OWNER_NAME`, `TUTOR_PASSWORD`) gets the workspace courses, the learner (`TUTOR_LEARNER_NAME`, `TUTOR_LEARNER_PASSWORD`) gets the Python course. To show the Python course inside the site at `/python/`, set `PYTHON_TUTOR_URL=http://127.0.0.1:8766` for `app.py`. See `.env.example`.
+With `TUTOR_PASSWORD` empty the site opens without sign-in, on loopback only. With it set, `/` is the sign-in page. Two accounts by default: the owner (`TUTOR_OWNER_NAME`, `TUTOR_PASSWORD`) gets the workspace courses, the learner (`TUTOR_LEARNER_NAME`, `TUTOR_LEARNER_PASSWORD`) gets the Python course and cannot sign in until that password is set. To show the Python course inside the site at `/python/`, set `PYTHON_TUTOR_URL=http://127.0.0.1:8766` for `app.py`. See `.env.example`.
 
 ## Test
 

@@ -26,11 +26,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now tutor-update.timer
 ## Sign-in release: what changed
 
 - `/` is the sign-in page for everyone. After sign-in it lists that account's courses. The workspace moved to `/workspace`; the Python course is at `/python/`.
-- The app on 8765 forwards `/python/*` to the Python service. `deploy/ec2.yaml` sets `PYTHON_TUTOR_URL` on `math` and `TUTOR_GATEWAY=1` on `python`, and the `python` health check is now `/health`. No file in `/opt/tutor` has to change for the release to work.
+- The app on 8765 forwards `/python/*` to the Python service. `deploy/ec2.yaml` sets `PYTHON_TUTOR_URL` on `math` and `TUTOR_GATEWAY=1` on `python`, and the `python` health check is now `/health`. The workspace account works with `/opt/tutor` as it is; the learner account needs the password line below.
 - The program files are now `python_tutor.py` and `python_tutor.html`. Data is untouched: same volumes, same database files (`asia_tutor.sqlite3` keeps its name), same env files. `ASIA_TUTOR_DB` is still read; `PYTHON_TUTOR_DB` is the new name and wins when both are set.
-- Everyone signs in again once: sessions saved before this release carry no account name.
-- Add `TUTOR_LEARNER_PASSWORD=<long random value>` to `/opt/tutor/service.env` before the release reaches the server, then recreate the containers (see Model and env changes). Without it the learner's password is the learner's name.
-- Caddy is not changed by a release. Until the step below is done, `/asia/` still asks for the old basic-auth password and then lands on `/`, and anyone holding that password can still reach the Python service directly by sending an `X-Tutor-Gateway` header.
+- Everyone signs in again once: named sessions are kept in a new table, `account_sessions`. The old `sessions` table is not changed, so the earlier release still runs on the same database after a rollback.
+- Add `TUTOR_LEARNER_PASSWORD=<long random value>` to `/opt/tutor/service.env`, then recreate the containers (see Model and env changes). Until it is set the learner cannot sign in at all: the site has a password, so the learner account has none and is refused. Changing a password signs out every session opened with the old one.
+- Caddy is not changed by a release. Until the step below is done, `/asia/` still asks for the old basic-auth password and then lands on `/`, and anyone holding that password can still reach the Python service directly by sending an `X-Tutor-Gateway` header. To close that now, add the same line `TUTOR_GATEWAY_KEY=<long random value>` to both `/opt/tutor/service.env` and `/opt/tutor/asia.env` and recreate the containers: the Python service then answers only requests carrying that value. Set it in both files or in neither; in `asia.env` alone it shuts the course.
 
 Apply the new Caddy config by hand (it drops basic auth, sends `/asia` and `/asia/*` to `/`, and no longer serves the `/asia/materials/` file browser):
 
@@ -45,7 +45,7 @@ curl -sI https://tutor.rexmaximus.click/asia/ | head -n 3    # expect 302 and lo
 
 ## Accounts
 
-`/` is the sign-in page. `service.env` sets the accounts: `TUTOR_OWNER_NAME` (default `maxwell`) with `TUTOR_PASSWORD` opens the workspace; `TUTOR_LEARNER_NAME` (default `asia`) with `TUTOR_LEARNER_PASSWORD` opens the Python course. Set `TUTOR_LEARNER_PASSWORD`: when it is missing the password is the learner name. `TUTOR_ACCOUNTS` replaces both with a JSON list of `{"name","password","space"}`, space `workspace` or `python`.
+`/` is the sign-in page. `service.env` sets the accounts: `TUTOR_OWNER_NAME` (default `maxwell`) with `TUTOR_PASSWORD` opens the workspace; `TUTOR_LEARNER_NAME` (default `asia`) with `TUTOR_LEARNER_PASSWORD` opens the Python course. Without `TUTOR_LEARNER_PASSWORD` the learner cannot sign in. `TUTOR_ACCOUNTS` replaces both with a JSON list of `{"name","password","space"}`, space `workspace` or `python`. Wrong passwords are counted per caller address and name, ten a minute.
 
 The Python service runs with `TUTOR_GATEWAY=1` and sends every caller that did not come through the app to `/`. `deploy/Caddyfile.ec2` is the matching Caddy config (no basic auth, `/asia` redirects to `/`); the commands to apply it are above.
 

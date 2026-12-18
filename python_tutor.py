@@ -3,6 +3,7 @@
 Grading evidence goes to the shared core (tutor.ledger, tutor.learner_model, tutor.selector,
 tutor.explain) in this app's own SQLite file. Learner code is parsed, never executed.
 """
+import hmac
 import json
 import logging
 import os
@@ -123,6 +124,7 @@ class CallLog:
 model=DeepSeek(CallLog(),model=config.MODEL)
 app=FastAPI()
 gateway=os.environ.get("TUTOR_GATEWAY","") not in ("","0")    # True: only the main service's gateway is answered, which signs people in
+gateway_key=os.environ.get("TUTOR_GATEWAY_KEY","")    # when set, the gateway header must carry this value; set the same value on the main service
 local_only=False    # True when started with `python python_tutor.py`: loopback, no password, so only loopback names are served
 _cores={}
 _building=set()    # database files whose plan is being built by a thread of this process
@@ -132,7 +134,8 @@ _steps={}          # one lock per model step on one answer, so that two threads 
 @app.middleware("http")
 async def same_site(request:Request,call_next):
     # Behind the gateway every other caller is sent to the sign-in page. /health is for the container check and holds no learner data.
-    if gateway and request.url.path!="/health" and "x-tutor-gateway" not in request.headers: return RedirectResponse("/",status_code=303)
+    sent=request.headers.get("x-tutor-gateway")
+    if gateway and request.url.path!="/health" and (sent is None or gateway_key and not hmac.compare_digest(sent.encode(),gateway_key.encode())): return RedirectResponse("/",status_code=303)
     # The local default has no login: a page on another site must not be able to reach it by pointing its own
     # name at 127.0.0.1 (DNS rebinding), and no site may post here on the learner's behalf.
     host=request.headers.get("host","").lower()

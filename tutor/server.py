@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import secrets
@@ -41,6 +42,22 @@ CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; 
 SHARED_API = ("/api/home", "/api/me", "/api/logout")
 
 
+def session_secret(token, account):
+    """Digest of the cookie token and the account's password. The token itself is never stored, so the row does not reveal the password."""
+    return hashlib.sha256(f"{token}\0{account['password']}".encode()).hexdigest()
+
+
+def client_address(request):
+    """The caller's address. Behind the reverse proxy the peer is a private address and the proxy's last X-Forwarded-For entry is the caller."""
+    peer = request.client.host if request.client else ""
+    try:
+        private = ipaddress.ip_address(peer).is_private
+    except ValueError:
+        private = False
+    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip()
+    return forwarded[:64] if private and forwarded else peer
+
+
 def body_fields(body, allowed, required=()):
     if not isinstance(body, dict) or set(body)-set(allowed) or any(k not in body for k in required):
         raise HTTPException(422, "Missing or unsupported fields.")
@@ -69,8 +86,10 @@ def create_app(root=None, ai_override=None):
     # Recover operations interrupted by a process restart; originals remain immutable.
     store.execute("UPDATE attempts SET status='vision_failed' WHERE status='vision_running'")
     store.execute("UPDATE attempts SET status='grade_failed' WHERE status='grading'")
-    if "account" not in {c["name"] for c in store.rows("PRAGMA table_info(sessions)")}:
-        store.execute("ALTER TABLE sessions ADD COLUMN account TEXT")      # sessions saved without a name are signed out
+    # Named sessions have their own table. The older 'sessions' table is left as it was, so an earlier release still runs on this database;
+    # its rows carry no name and sign nobody in. 'secret' ties a session to the password it was opened with.
+    store.execute("CREATE TABLE IF NOT EXISTS account_sessions (token TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires REAL NOT NULL, account TEXT NOT NULL, secret TEXT NOT NULL)")
+    store.execute("DELETE FROM account_sessions WHERE expires<?", (time.time(),))
     phone_photos=PhonePhotos(hosted_origin=config.ORIGIN)
     @asynccontextmanager
     async def lifespan(_app):
@@ -105,7 +124,7 @@ def create_app(root=None, ai_override=None):
         body=await request.json()
         body_fields(body,['retry'])
         return source_digests.enqueue_course(course_id,retry=body.get('retry') is True)
-    limits = defaultdict(deque)
+    limits = app.state.limits = defaultdict(deque)
 
     def prepare_course(course_id, job_id, replenish=False):
         """One prepare job: source maps, then the course map, its check, its skills and goals, then practice.
@@ -184,9 +203,10 @@ def create_app(root=None, ai_override=None):
         if not content_length.isdigit() or int(content_length) > 32_000_000:
             return JSONResponse({"detail": "Request exceeds the 32 MB batch limit."}, 413)
         token = request.cookies.get("tutor_session", "")
-        session = store.one("SELECT csrf,expires,account FROM sessions WHERE token=?", (hashlib.sha256(token.encode()).hexdigest(),)) if token else None
-        account = config.accounts().get(session["account"] or "") if session else None
-        if session and (session["expires"] < time.time() or not account):
+        session = store.one("SELECT csrf,expires,account,secret FROM account_sessions WHERE token=?", (hashlib.sha256(token.encode()).hexdigest(),)) if token else None
+        account = config.accounts().get(session["account"]) if session else None
+        # A session ends when it expires, when its account is removed and when the account's password changes.
+        if session and (session["expires"] < time.time() or not account or not hmac.compare_digest(session["secret"], session_secret(token, account))):
             session = None
         if session:
             session = {**session, "name": account["name"], "space": account["space"]}
@@ -258,7 +278,8 @@ def create_app(root=None, ai_override=None):
 
     def issue_session(response, account):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        store.execute("INSERT INTO sessions (token,csrf,expires,account) VALUES (?,?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), csrf, time.time()+30*86400, account))
+        store.execute("INSERT INTO account_sessions (token,csrf,expires,account,secret) VALUES (?,?,?,?,?)",
+                      (hashlib.sha256(token.encode()).hexdigest(), csrf, time.time()+30*86400, account, session_secret(token, config.accounts()[account])))
         response.set_cookie("tutor_session", token, httponly=True, samesite="strict", secure=bool(config.ORIGIN.startswith("https://")), max_age=30*86400)
         return csrf
 
@@ -289,12 +310,16 @@ def create_app(root=None, ai_override=None):
         if not isinstance(body["name"], str) or not isinstance(body["password"], str) or len(body["name"]) > 80:
             raise HTTPException(422, "Enter your name and password.")
         key = body["name"].strip().lower()
-        bucket, now = limits[(key, "login")], time.monotonic()
+        account = config.accounts().get(key)
+        # Wrong guesses are counted per caller and name, so one caller cannot lock an account for everyone. Unknown names share one count.
+        slot, now = (client_address(request), key if account else "", "login"), time.monotonic()
+        for other in [k for k, b in limits.items() if k[-1] == "login" and (not b or b[-1] < now-60)]:
+            del limits[other]
+        bucket = limits[slot]
         while bucket and bucket[0] < now-60:
             bucket.popleft()
         if len(bucket) >= 10:
             raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
-        account = config.accounts().get(key)
         expected = account["password"] if account else ""
         # The compare runs for unknown names too, and an account without a password never signs in.
         if not hmac.compare_digest(body["password"].encode(), (expected or secrets.token_urlsafe(16)).encode()) or not expected:
@@ -306,7 +331,7 @@ def create_app(root=None, ai_override=None):
 
     @app.post("/api/logout")
     def logout(request: Request):
-        store.execute("DELETE FROM sessions WHERE token=?", (hashlib.sha256(request.cookies.get("tutor_session", "").encode()).hexdigest(),))
+        store.execute("DELETE FROM account_sessions WHERE token=?", (hashlib.sha256(request.cookies.get("tutor_session", "").encode()).hexdigest(),))
         response = JSONResponse({"ok": True})
         response.delete_cookie("tutor_session")
         return response
@@ -324,7 +349,7 @@ def create_app(root=None, ai_override=None):
         return app.state.python_client
 
     def gateway_headers(request, names=("host", "origin")):
-        sent = {"x-tutor-gateway": "1", "x-tutor-user": request.state.session["name"]}
+        sent = {"x-tutor-gateway": config.GATEWAY_KEY or "1", "x-tutor-user": request.state.session["name"]}
         return {**{n: request.headers[n] for n in names if n in request.headers}, **sent}
 
     async def python_card(request):

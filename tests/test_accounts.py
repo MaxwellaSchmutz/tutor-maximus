@@ -106,24 +106,69 @@ def test_account_names_and_the_override_list_come_from_settings(tmp_path, monkey
     assert signed(app, {"name": "kim", "password": "pw-three"}).get("/api/home").json()["user"] == {"name": "Kim"}
 
 
-def test_a_session_saved_without_a_name_is_signed_out(app):
+def test_sessions_of_the_earlier_release_sign_nobody_in_and_its_table_is_left_alone(app):
     store = app.state.store
-    assert "account" in {c["name"] for c in store.rows("PRAGMA table_info(sessions)")}
-    for token, account in (("old-token", None), ("gone-token", "someone-removed")):
-        store.execute("INSERT INTO sessions (token,csrf,expires,account) VALUES (?,?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), "c", time.time() + 999, account))
-        old = TestClient(app, cookies={"tutor_session": token})
-        assert old.get("/api/me").status_code == 401 and old.get("/api/courses").status_code == 401
-        assert 'id="signin"' in old.get("/").text
+    # The earlier release inserts three values by position, so its table must keep its three columns for a rollback to work.
+    assert [c["name"] for c in store.rows("PRAGMA table_info(sessions)")] == ["token", "csrf", "expires"]
+    store.execute("INSERT INTO sessions VALUES (?,?,?)", (hashlib.sha256(b"old-token").hexdigest(), "c", time.time() + 999))
+    old = TestClient(app, cookies={"tutor_session": "old-token"})
+    assert old.get("/api/me").status_code == 401 and old.get("/api/courses").status_code == 401
+    assert 'id="signin"' in old.get("/").text
+    signed(app, OWNER)
+    assert store.one("SELECT COUNT(*) n FROM sessions")["n"] == 1      # new sessions are not visible to the earlier release
+    assert store.one("SELECT account FROM account_sessions") == {"account": "maxwell"}
 
 
-def test_the_session_table_gains_its_column_on_an_existing_database(tmp_path, monkeypatch):
+def test_a_session_of_a_removed_or_expired_account_is_signed_out(app, monkeypatch):
+    owner, learner = signed(app, OWNER), signed(app, LEARNER)
+    app.state.store.execute("UPDATE account_sessions SET expires=? WHERE account='maxwell'", (time.time() - 1,))
+    assert owner.get("/api/me").status_code == 401
+    monkeypatch.setattr(config, "LEARNER_NAME", "someone-else")
+    assert learner.get("/api/me").status_code == 401
+
+
+def test_changing_a_password_ends_the_sessions_opened_with_the_old_one(app, python, monkeypatch):
+    owner, learner = signed(app, OWNER), signed(app, LEARNER)
+    assert learner.get("/python/state").status_code == 200
+    monkeypatch.setattr(config, "LEARNER_PASSWORD", "a-new-learner-secret")
+    assert learner.get("/api/me").status_code == 401 and learner.get("/python/state").status_code == 401
+    assert owner.get("/api/me").status_code == 200      # the other account is not touched
+    assert signed(app, {"name": "asia", "password": "a-new-learner-secret"}).get("/api/me").status_code == 200
+    monkeypatch.setattr(config, "PASSWORD", "a-new-owner-secret")
+    assert owner.get("/api/courses").status_code == 401 and 'id="signin"' in owner.get("/").text
+    row = app.state.store.one("SELECT * FROM account_sessions WHERE account='asia'")
+    assert "a-new-learner-secret" not in "".join(str(v) for v in row.values())
+
+
+def test_the_learner_cannot_sign_in_on_a_protected_site_until_a_password_is_set(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PASSWORD", OWNER["password"])
-    first = create_app(tmp_path, DemoProvider())
-    first.state.store.execute("ALTER TABLE sessions DROP COLUMN account")
-    first.state.store.execute("INSERT INTO sessions VALUES (?,?,?)", (hashlib.sha256(b"kept").hexdigest(), "c", time.time() + 999))
-    again = create_app(tmp_path, DemoProvider())
-    assert again.state.store.one("SELECT account FROM sessions") == {"account": None}
-    assert signed(again, OWNER).get("/api/courses").status_code == 200
+    assert config.LEARNER_PASSWORD == "" and config.accounts()["asia"]["password"] == ""
+    visitor = TestClient(create_app(tmp_path / "protected", DemoProvider()))
+    for guess in ("asia", "", OWNER["password"]):
+        assert visitor.post("/api/login", json={"name": "asia", "password": guess}).status_code == 401, guess
+    assert visitor.get("/api/me").status_code == 401
+    assert visitor.post("/api/login", json=OWNER).status_code == 200
+    # Loopback use without a site password keeps the simple default.
+    monkeypatch.setattr(config, "PASSWORD", "")
+    assert config.accounts()["asia"]["password"] == "asia"
+    assert TestClient(create_app(tmp_path / "local", DemoProvider())).post("/api/login", json={"name": "asia", "password": "asia"}).status_code == 200
+
+
+def test_wrong_guesses_from_one_caller_do_not_lock_the_account_for_others(app):
+    def caller(address):
+        # The reverse proxy is the peer; the caller is the last address it appended.
+        return TestClient(app, client=("10.0.0.7", 50000), headers={"X-Forwarded-For": address})
+    noisy = caller("203.0.113.1")
+    codes = [noisy.post("/api/login", json={"name": "maxwell", "password": "guess"}).status_code for _ in range(11)]
+    assert codes == [401] * 10 + [429]
+    assert noisy.post("/api/login", json=OWNER).status_code == 429
+    assert caller("198.51.100.4, 203.0.113.1").post("/api/login", json=OWNER).status_code == 429      # an invented first entry does not help
+    assert caller("203.0.113.2").post("/api/login", json={"name": " MAXWELL ", "password": OWNER["password"]}).status_code == 200
+    # Invented names share one count per caller, and a successful sign-in leaves nothing behind.
+    other = caller("203.0.113.3")
+    codes = [other.post("/api/login", json={"name": f"nobody-{i}", "password": "x"}).status_code for i in range(12)]
+    assert codes == [401] * 10 + [429] * 2
+    assert {k for k in app.state.limits if k[-1] == "login"} == {("203.0.113.1", "maxwell", "login"), ("203.0.113.3", "", "login")}
 
 
 def test_signing_out_ends_the_session(app):
@@ -268,3 +313,102 @@ def test_without_a_password_the_owner_needs_no_sign_in(tmp_path):
     fresh = TestClient(app)
     assert fresh.get("/api/bootstrap").json()["authenticated"] is True and fresh.get("/api/courses").status_code == 200
     assert fresh.post("/api/login", json={"name": "maxwell", "password": ""}).status_code == 401
+
+
+def test_the_python_service_can_require_a_shared_gateway_key(app, python, monkeypatch):
+    monkeypatch.setattr(python_tutor, "gateway_key", "shared-key")
+    direct = TestClient(python, follow_redirects=False)
+    for sent in ({}, {"X-Tutor-Gateway": "1"}, {"X-Tutor-Gateway": "shared-key-and-more"}):
+        assert direct.get("/state", headers=sent).status_code == 303, sent
+    assert direct.get("/state", headers={"X-Tutor-Gateway": "shared-key"}).status_code == 200
+    assert direct.get("/health").status_code == 200
+    learner = signed(app, LEARNER)
+    assert learner.get("/python/state").status_code == 303      # the app has no key yet
+    monkeypatch.setattr(config, "GATEWAY_KEY", "shared-key")
+    assert learner.get("/python/state").status_code == 200
+    assert learner.get("/api/home").json()["courses"][0]["status"].startswith("First check")
+
+
+def run_signin(search):
+    """Run web/signin.js in node with a stub page, submit the form, and return where the page went."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    stub = """
+const went=[];let submit;
+globalThis.location={origin:'https://tutor.example',pathname:'/',search:%s,hash:'#sources',replace:u=>went.push(['replace',u]),reload:()=>went.push(['reload'])};
+globalThis.document={getElementById:id=>id==='signin'?{addEventListener:(n,f)=>{submit=f;},querySelector:()=>({})}:{}};
+globalThis.FormData=class{get(){return 'x';}};
+globalThis.fetch=async()=>({ok:true});
+%s
+submit({preventDefault(){}}).then(()=>console.log(JSON.stringify(went)));
+""" % (json.dumps(search), (WEB / "signin.js").read_text(encoding="utf-8"))
+    out = subprocess.run([node, "--input-type=module", "-"], input=stub, capture_output=True, text=True, encoding="utf-8", check=True)
+    return json.loads(out.stdout)
+
+
+def test_sign_in_only_follows_an_address_on_this_site():
+    assert run_signin("?next=%2Fworkspace%3Fcourse%3Dmath290%23ledger") == [["replace", "/workspace?course=math290#ledger"]]
+    for other in ("/%09/evil.example/x", "/%0A/evil.example", "//evil.example/x", "/%5Cevil.example", "%5C%5Cevil.example", "https://evil.example/x",
+                  "javascript:alert(1)", "https://tutor.example.evil.example/", "%20//evil.example"):
+        assert run_signin("?next=" + other) == [["replace", "/"]], other
+    # Without ?next= the same address is loaded again: the course list, or the workspace for a link saved before it moved.
+    assert run_signin("") == [["reload"]] and run_signin("?classic=1") == [["reload"]]
+
+
+def test_an_old_workspace_link_survives_sign_in(app):
+    visitor = TestClient(app, follow_redirects=False)
+    assert 'id="signin"' in visitor.get("/?classic=1").text
+    assert visitor.post("/api/login", json=OWNER).status_code == 200
+    moved = visitor.get("/?classic=1")      # what the sign-in page loads next
+    assert moved.status_code == 303 and moved.headers["location"] == "/workspace?classic=1"
+
+
+def test_the_worker_opens_the_kept_workspace_page_when_the_site_cannot_be_reached():
+    worker = (WEB / "sw.js").read_text(encoding="utf-8")
+    assert "url.pathname==='/workspace'||url.pathname==='/'" in worker and "caches.match('/workspace')" in worker
+    assert "tutor-maximus-shell-v18" not in worker      # a changed worker needs a new cache name
+
+
+def test_the_workspace_asks_for_sign_in_when_the_session_belongs_to_another_account(app):
+    import re
+    refusal = signed(app, LEARNER).post("/api/courses/math290/chat-session/x/events", json={})
+    assert refusal.status_code == 403
+    chat, studio = (WEB / "chat.js").read_text(encoding="utf-8"), (WEB / "studio.js").read_text(encoding="utf-8")
+    asked = re.search(r"needsLogin=error\.status===401\|\|\(error\.status===403&&/([^/]+)/i", chat)
+    assert asked and re.search(asked[1], refusal.json()["detail"], re.I)
+    asked = re.search(r"err\.status===401\|\|err\.status===403&&/([^/]+)/i\.test\(err\.message\)\)\{S\.needsLogin=true;\}", studio)
+    assert asked and re.search(asked[1], refusal.json()["detail"], re.I)
+
+
+def test_the_header_and_buttons_share_one_shape():
+    import re
+    theme = (WEB / "theme.css").read_text(encoding="utf-8")
+    assert ".site-bar .site-name{min-width:0;" in theme and "text-overflow:ellipsis" in theme.split(".site-bar .site-name{")[1].split("}")[0]
+    assert "@media(max-width:480px){.site-bar{" in theme and "flex-shrink:0" not in theme.split(".site-bar .site-user{")[1].split("}")[0]
+    for name in ("chat.css", "style.css", "studio.css"):
+        assert not re.search(r"border-radius:[789]px", (WEB / name).read_text(encoding="utf-8")), name
+    page = (WEB.parent / "python_tutor.html").read_text(encoding="utf-8")
+    button = page.split("button:where(:not(.site-bar *)){")[1].split("}")[0]
+    site = theme.split(".site-button{")[1].split("}")[0]
+    for rule in ("min-height:44px", "border:1px solid var(--accent)", "border-radius:var(--r-m)"):
+        assert rule in button and rule in site, rule
+    assert "font-size:14px" in button and "font:600 14px/" in site
+
+
+def test_the_python_course_has_one_name_everywhere():
+    from tutor.course_python import SPEC
+    page = (WEB.parent / "python_tutor.html").read_text(encoding="utf-8")
+    assert f'<body data-course="{SPEC.title}">' in page and f"<h1>{SPEC.title}</h1>" in page and f"<title>{SPEC.title} · " in page
+
+
+def test_the_workspace_names_no_person(tmp_path):
+    import json
+    from tutor import db, learning, study
+    for module in (db, learning, study):
+        text = Path(module.__file__).read_text(encoding="utf-8").lower()
+        assert "maxwell" not in text and "asia" not in text, module.__name__
+    app = create_app(tmp_path, DemoProvider())
+    assert json.loads(app.state.store.one("SELECT value FROM meta WHERE key='profile'")["value"]) == {"name": "", "onboarded": False}
+    assert TestClient(app).get("/api/bootstrap").json()["profile"]["name"] == "maxwell"      # the account name, until the learner types one

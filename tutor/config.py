@@ -28,11 +28,14 @@ ORIGIN = os.environ.get("TUTOR_PUBLIC_ORIGIN", "").rstrip("/")
 # Sign-in accounts. The owner opens the workspace; the learner opens the Python course service.
 OWNER_NAME = os.environ.get("TUTOR_OWNER_NAME") or "maxwell"
 LEARNER_NAME = os.environ.get("TUTOR_LEARNER_NAME") or "asia"
-LEARNER_PASSWORD = os.environ.get("TUTOR_LEARNER_PASSWORD") or LEARNER_NAME
+# Unset: the learner name is the password on a loopback service without TUTOR_PASSWORD, and the learner cannot sign in on a protected one.
+LEARNER_PASSWORD = os.environ.get("TUTOR_LEARNER_PASSWORD", "")
 # Optional override: a JSON list of {"name","password","space"}; space is "workspace" or "python".
 ACCOUNTS = os.environ.get("TUTOR_ACCOUNTS", "")
 # Base URL of the Python course service; /python/* is forwarded there. Empty: that course is not running here.
 PYTHON_URL = os.environ.get("PYTHON_TUTOR_URL", "").rstrip("/")
+# Optional secret both services share. When the Python service has it, it answers only requests that carry it.
+GATEWAY_KEY = os.environ.get("TUTOR_GATEWAY_KEY", "")
 SPACES = ("workspace", "python")
 
 
@@ -42,7 +45,7 @@ def accounts():
     if ACCOUNTS:
         rows = json.loads(ACCOUNTS)
     else:
-        rows = [{"name": LEARNER_NAME, "password": LEARNER_PASSWORD, "space": "python"},
+        rows = [{"name": LEARNER_NAME, "password": LEARNER_PASSWORD or ("" if PASSWORD else LEARNER_NAME), "space": "python"},
                 {"name": OWNER_NAME, "password": PASSWORD, "space": "workspace"}]   # last wins: the owner keeps a shared name
     out = {}
     for row in rows:
