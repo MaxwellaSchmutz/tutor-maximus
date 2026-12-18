@@ -6,13 +6,13 @@ from itertools import groupby
 
 import pytest
 
-import asia_tutor
-from test_asia_plan import ai as planned_ai  # noqa: F401  (fixture)
-from test_asia_tutor import ENTRANCE, PLAN, ai, anything, client, diagnostic, entrance, numbers, send, sql, use  # noqa: F401
+import python_tutor
+from test_python_plan import ai as planned_ai  # noqa: F401  (fixture)
+from test_python_tutor import ENTRANCE, PLAN, ai, anything, client, diagnostic, entrance, numbers, send, sql, use  # noqa: F401
 from tutor import demo_provider, pacing, teach
 from tutor.demo_provider import DemoProvider
 
-IN_BACKGROUND = asia_tutor.prepare_soon
+IN_BACKGROUND = python_tutor.prepare_soon
 GAPS = "total = 'bad'\nfor e in []:\n    total = e\n"         # a marked gap in every skill the first question shows
 
 
@@ -131,7 +131,7 @@ def test_a_sealed_exam_answer_decides_nothing_about_the_lesson(ai, monkeypatch, 
     monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0)
     seen = []
     for name, code in (("right", anything(50)), ("wrong", wrong(50))):
-        monkeypatch.setattr(asia_tutor, "DB", tmp_path / (name + ".sqlite3"))
+        monkeypatch.setattr(python_tutor, "DB", tmp_path / (name + ".sqlite3"))
         use(monkeypatch, DemoProvider())
         c = client()
         entrance(c)
@@ -198,7 +198,7 @@ def test_hints_build_on_the_ones_before(ai, monkeypatch):
 def test_confidence_is_kept_with_the_answer_and_changes_no_estimate(ai, monkeypatch, tmp_path):
     seen = []
     for said in ("certain", None):
-        monkeypatch.setattr(asia_tutor, "DB", tmp_path / f"{said}.sqlite3")
+        monkeypatch.setattr(python_tutor, "DB", tmp_path / f"{said}.sqlite3")
         use(monkeypatch, DemoProvider())
         c, s = taught(monkeypatch, confidence=said)
         seen.append((numbers(s), s["why"]["detail"]["lesson"]["approach"]))
@@ -231,7 +231,7 @@ def test_feedback_is_there_while_the_next_exercise_is_still_being_written(ai, mo
     diagnostic(monkeypatch, 1)
     c = client()
     send(c, ENTRANCE[0])
-    monkeypatch.setattr(asia_tutor, "prepare_soon", IN_BACKGROUND)
+    monkeypatch.setattr(python_tutor, "prepare_soon", IN_BACKGROUND)
     go = threading.Event()
 
     def slow(context):
@@ -324,17 +324,17 @@ def test_what_another_release_left_behind_is_not_attached_to_a_new_record(ai, mo
     c.post("/revise", json={"turn": 0, "code": "x = 1"})
     kept = {t: sql("SELECT * FROM " + t) for t in ("prepared", "lessons", "revisions")}
     assert c.post("/reset", json={"turns": 4}).status_code == 200
-    with asia_tutor.core().transaction() as db:
+    with python_tutor.core().transaction() as db:
         for t, rows in kept.items():
             for row in rows:
                 db.execute("INSERT INTO %s VALUES (%s)" % (t, ",".join("?" * len(row))), tuple(row))
-    monkeypatch.setattr(asia_tutor, "start_plan", asia_tutor.grade_diagnostic)                          # graded, next exercise not written
+    monkeypatch.setattr(python_tutor, "start_plan", python_tutor.grade_diagnostic)                          # graded, next exercise not written
     s = entrance(c)
     assert s["turn"] == 4 and s["lesson"] is None and s["history"][0]["beside"]["revisions"] == []
     assert len(kept["lessons"]) == len(kept["prepared"]) == len(kept["revisions"]) == 1
-    with asia_tutor.core().connect() as db:
-        rows = asia_tutor.load(db)
-        assert asia_tutor.linked(db, "prepared", rows) == asia_tutor.linked(db, "lessons", rows) == {}
+    with python_tutor.core().connect() as db:
+        rows = python_tutor.load(db)
+        assert python_tutor.linked(db, "prepared", rows) == python_tutor.linked(db, "lessons", rows) == {}
 
 
 def test_old_successes_do_not_finish_a_step_written_for_newer_gaps(planned_ai):
@@ -345,10 +345,10 @@ def test_old_successes_do_not_finish_a_step_written_for_newer_gaps(planned_ai):
     assert s["plan"]["plan"]["steps"][0]["done"] is True
     rows = [json.loads(b) for (b,) in sql("SELECT body FROM turns ORDER BY turn")]
     rows[-1]["observations"]["Types and conversion"] = {"result": "gap", "quote": "", "reason": ""}
-    with asia_tutor.core().connect() as db:
-        plan = dict(asia_tutor.stored_plan(db), through=len(rows), id=99)
-        assert asia_tutor.plan_steps(db, plan, rows)[0]["successes"] == 0
-        assert asia_tutor.plan_steps(db, dict(plan, through=len(rows) - 1), rows)[0]["successes"] == 1
+    with python_tutor.core().connect() as db:
+        plan = dict(python_tutor.stored_plan(db), through=len(rows), id=99)
+        assert python_tutor.plan_steps(db, plan, rows)[0]["successes"] == 0
+        assert python_tutor.plan_steps(db, dict(plan, through=len(rows) - 1), rows)[0]["successes"] == 1
 
 
 def test_two_tries_at_once_are_both_kept(ai, monkeypatch):

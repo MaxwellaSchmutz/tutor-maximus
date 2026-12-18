@@ -100,7 +100,7 @@ def test_fail_raises_ai_unavailable_for_named_purposes_only():
 
 def test_defaults_cover_every_purpose_in_the_application_source():
     used = set()
-    for path in [*sorted((ROOT / "tutor").glob("*.py")), ROOT / "asia_tutor.py"]:
+    for path in [*sorted((ROOT / "tutor").glob("*.py")), ROOT / "python_tutor.py"]:
         if path.name != "demo_provider.py":
             used |= set(re.findall(r"""complete\(\s*['"]([a-z_]+)['"]""", path.read_text(encoding="utf-8-sig")))
     assert len(used) > 40                            # the scan really found the call sites
@@ -138,7 +138,7 @@ def test_dimensions_helper_never_emits_a_quote_that_is_not_in_the_text():
     assert {d["result"] for d in dimensions("").values()} == {"unknown"}
 
 
-def test_asia_defaults_satisfy_the_python_tutor_rules():
+def test_python_defaults_satisfy_the_python_tutor_rules():
     ai = DemoProvider()
     context = CONTEXTS["asia_assess"]
     review = call(ai, "asia_assess", context)

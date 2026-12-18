@@ -2,7 +2,7 @@
 
 A lesson is predict, explain, worked example, fill in the missing part. It is never evidence:
 the unaided exercise after it is. The model writes the text; this module checks its shape and
-has a second call check its content. asia_tutor.py decides when a lesson is given, stores it
+has a second call check its content. python_tutor.py decides when a lesson is given, stores it
 and holds the answers back.
 """
 from . import codecheck

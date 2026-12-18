@@ -85,7 +85,7 @@ def test_meta_get_before_the_table_exists_is_absent_not_an_error(tmp_path):
 
 
 def test_opening_an_existing_file_is_additive(tmp_path):
-    path = tmp_path / "asia.sqlite3"
+    path = tmp_path / "python.sqlite3"
     with sqlite3.connect(path) as raw:
         raw.execute("CREATE TABLE turns (turn INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         raw.execute("INSERT INTO turns VALUES (0,'{\"plan\":\"kept\"}')")

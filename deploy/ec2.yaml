@@ -3,6 +3,9 @@ services:
     build: ..
     image: tutor-maximus:release
     env_file: /opt/tutor/service.env
+    environment:
+      PYTHON_TUTOR_URL: http://python:8766
+    depends_on: [python]
     restart: unless-stopped
     ports: ["127.0.0.1:8765:8765"]
     volumes:
@@ -13,13 +16,15 @@ services:
     cap_drop: [ALL]
   python:
     image: tutor-maximus:release
-    command: ["uvicorn", "asia_tutor:app", "--host", "0.0.0.0", "--port", "8766"]
+    command: ["uvicorn", "python_tutor:app", "--host", "0.0.0.0", "--port", "8766"]
     restart: unless-stopped
     env_file: /opt/tutor/asia.env
+    environment:
+      TUTOR_GATEWAY: "1"
     volumes:
       - /opt/tutor/python-data:/app/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/state', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=4)"]
     ports: ["127.0.0.1:8766:8766"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

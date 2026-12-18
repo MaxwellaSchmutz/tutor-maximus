@@ -4,8 +4,8 @@ import threading
 
 import pytest
 
-import asia_tutor
-from test_asia_tutor import BROKEN, PLAN, anything, client, entrance, send, sql, use
+import python_tutor
+from test_python_tutor import BROKEN, PLAN, anything, client, entrance, send, sql, use
 from tutor import demo_provider, python_plan
 from tutor.course_python import FACTORS, TASKS, UNITS
 from tutor.demo_provider import DemoProvider
@@ -18,8 +18,8 @@ def ai(tmp_path, monkeypatch):
     """A scratch database and the fake provider; the planning thread is run to its end before start_plan returns."""
     path = tmp_path / "asia" / "asia_tutor.sqlite3"
     path.parent.mkdir()
-    monkeypatch.setattr(asia_tutor, "DB", path)
-    monkeypatch.setattr(asia_tutor.time, "sleep", lambda s: None)
+    monkeypatch.setattr(python_tutor, "DB", path)
+    monkeypatch.setattr(python_tutor.time, "sleep", lambda s: None)
 
     class Now(threading.Thread):
         def start(self):
@@ -27,7 +27,7 @@ def ai(tmp_path, monkeypatch):
 
         def join(self, timeout=None):
             pass
-    monkeypatch.setattr(asia_tutor.threading, "Thread", Now)
+    monkeypatch.setattr(python_tutor.threading, "Thread", Now)
     return use(monkeypatch, DemoProvider())
 
 
@@ -73,7 +73,7 @@ def test_a_failed_stage_keeps_what_was_finished_and_continues_from_there(ai, mon
     s = entrance(c)
     assert s["plan"]["status"] == "failed" and s["plan"]["error"] and s["practice_pending"] is True and s["plan"]["plan"] is None
     assert [x["state"] for x in s["plan"]["stages"]] == ["done", "done", "done", "failed", "waiting", "waiting", "waiting"]
-    assert count(fake, "asia_plan_causes") == asia_tutor.PLAN_TRIES
+    assert count(fake, "asia_plan_causes") == python_tutor.PLAN_TRIES
     fake.fail.clear()
     assert c.post("/plan").json()["status"] == "ready"
     assert count(fake, READS) == 10 and count(fake, "asia_plan_map") == 1
@@ -125,7 +125,7 @@ def test_a_result_for_an_answer_that_was_erased_is_dropped(ai, monkeypatch):
 
 def test_real_threads_work_at_the_same_time_and_never_ask_twice(tmp_path, monkeypatch):
     """Ten answers at once: grades land in question order and no step is paid for twice."""
-    monkeypatch.setattr(asia_tutor, "DB", tmp_path / "asia_tutor.sqlite3")
+    monkeypatch.setattr(python_tutor, "DB", tmp_path / "asia_tutor.sqlite3")
     together = threading.Barrier(10, timeout=20)
 
     def all_at_once(context):
@@ -144,18 +144,18 @@ def test_real_threads_work_at_the_same_time_and_never_ask_twice(tmp_path, monkey
 
 
 def test_a_server_that_stopped_right_after_the_last_answer_still_grades_and_plans(ai, monkeypatch):
-    start = asia_tutor.start_plan
-    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    start = python_tutor.start_plan
+    monkeypatch.setattr(python_tutor, "start_plan", lambda: None)
     c = client()
     s = entrance(c)
     assert (s["diagnostic"], s["plan"]["status"]) == ("review", "none")       # the page posts /plan when it sees this
-    monkeypatch.setattr(asia_tutor, "start_plan", start)
+    monkeypatch.setattr(python_tutor, "start_plan", start)
     assert c.post("/plan").json()["status"] == "ready"
 
 
 def test_no_plan_is_built_from_an_unfinished_diagnostic(ai):
     entrance(client(), 3)
-    asia_tutor.start_plan()
+    python_tutor.start_plan()
     assert sql("SELECT COUNT(*) FROM plans") == [(0,)]
 
 
@@ -170,7 +170,7 @@ def test_practice_without_a_plan_is_possible_while_the_planner_is_unavailable(ai
 def test_a_build_cut_off_by_a_restart_is_reported_as_stopped_and_resumed_once(ai):
     c = client()
     entrance(c)
-    with asia_tutor.core().transaction() as db:
+    with python_tutor.core().transaction() as db:
         db.execute("UPDATE plans SET status='building',stage='write'")
     assert c.get("/plan").json()["status"] == "stopped"
     assert c.post("/plan").json()["status"] == "ready" and sql("SELECT COUNT(*) FROM plans") == [(1,)]
@@ -181,7 +181,7 @@ def test_an_unexpected_error_is_a_failed_plan_and_not_a_build_that_never_ends(ai
     def broken(context):
         raise RuntimeError("a defect")
     use(monkeypatch, DemoProvider({"asia_plan_map": broken}))
-    assert entrance(client())["plan"]["status"] == "failed" and asia_tutor._building == set()
+    assert entrance(client())["plan"]["status"] == "failed" and python_tutor._building == set()
 
 
 def test_the_checker_sends_the_plan_back_until_it_has_no_objection(ai, monkeypatch):
@@ -260,4 +260,4 @@ def test_a_withheld_exam_answer_is_not_read_by_the_planner(ai):
 
 
 def test_every_factor_can_be_a_step():
-    assert set(FACTORS) == set(asia_tutor.SKILL_ID)
+    assert set(FACTORS) == set(python_tutor.SKILL_ID)

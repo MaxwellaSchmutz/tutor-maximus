@@ -41,11 +41,11 @@ WATCHED = ("asia_tutor.sqlite3", "workspace.sqlite3", "grading.sqlite3")
 
 
 def isolate():
-    """Point every default path at a scratch folder. Runs before tutor or asia_tutor is imported."""
+    """Point every default path at a scratch folder. Runs before tutor or python_tutor is imported."""
     base = Path(tempfile.mkdtemp(prefix="tutor-demo-"))
     (base / "empty.env").write_text("", encoding="utf-8")
     os.environ.update(TUTOR_DATA_DIR=str(base / "unused-default"), TUTOR_ENV_FILE=str(base / "empty.env"), TUTOR_EXAMPLE_DIR=str(base / "no-example"),
-                      ASIA_TUTOR_DB=str(base / "unused-default" / "asia_tutor.sqlite3"),
+                      PYTHON_TUTOR_DB=str(base / "unused-default" / "asia_tutor.sqlite3"), TUTOR_GATEWAY="", PYTHON_TUTOR_URL="", TUTOR_ACCOUNTS="",
                       DEEPSEEK_API_KEY="", TUTOR_PASSWORD="", TUTOR_PUBLIC_ORIGIN="")
     return base
 
@@ -55,7 +55,7 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient    # noqa: E402
 
-import asia_tutor                             # noqa: E402
+import python_tutor                             # noqa: E402
 from tutor import config, demo_provider, explain, kgraph, learner_model, ledger, math_evidence    # noqa: E402
 from tutor.demo_provider import DemoProvider  # noqa: E402
 from tutor.server import create_app           # noqa: E402
@@ -286,7 +286,7 @@ class FakePythonTasks:
         return demo_provider.asia_practice(context)
 
 
-def asia_script():
+def python_script():
     return {"asia_assess": fake_python_review, "asia_practice": FakePythonTasks()}
 
 
@@ -370,19 +370,19 @@ class World:
     def __init__(self, root, say):
         self.root, self.say = Path(root), say
         self.math_dir, self.python_db = self.root / "math", self.root / "python" / "asia_tutor.sqlite3"
-        self.math_ai, self.asia_ai = DemoProvider(MATH_SCRIPT), DemoProvider(asia_script())
+        self.math_ai, self.python_ai = DemoProvider(MATH_SCRIPT), DemoProvider(python_script())
         self.reports, self.keep, self.events, self.spares = {}, {}, 0, 0
-        self.app = self.math = self.asia = None
+        self.app = self.math = self.python = None
 
     def __enter__(self):
         if REAL.resolve() == config.DATA or REAL.resolve() in config.DATA.parents or REAL.resolve() in self.root.resolve().parents:
             raise RuntimeError("Refusing to run: the demo must not use the real data folder. Run scripts/demo.py directly or under pytest.")
         self.before = fingerprint()
         self.python_db.parent.mkdir(parents=True, exist_ok=True)
-        self.saved = (time.time, asia_tutor.DB, asia_tutor.model, asia_tutor._cores, config.EXAMPLE)
+        self.saved = (time.time, python_tutor.DB, python_tutor.model, python_tutor._cores, config.EXAMPLE)
         self.clock = Clock(self.say)
         time.time = self.clock
-        asia_tutor.DB, asia_tutor.model, asia_tutor._cores = self.python_db, self.asia_ai, {}
+        python_tutor.DB, python_tutor.model, python_tutor._cores = self.python_db, self.python_ai, {}
         config.EXAMPLE = self.root / "no-example"     # the owner's supplied Math 290 history is never imported into a demo
         try:
             self.boot()
@@ -393,14 +393,14 @@ class World:
 
     def __exit__(self, *exc):
         self.close()
-        time.time, asia_tutor.DB, asia_tutor.model, asia_tutor._cores, config.EXAMPLE = self.saved
+        time.time, python_tutor.DB, python_tutor.model, python_tutor._cores, config.EXAMPLE = self.saved
 
     def boot(self):
         self.app = create_app(self.math_dir, self.math_ai)
         self.math = TestClient(self.app)
         self.math.__enter__()
         self.math.headers["X-CSRF-Token"] = self.math.get("/api/bootstrap").json()["csrf"]
-        self.asia = TestClient(asia_tutor.app)
+        self.python = TestClient(python_tutor.app)
 
     def close(self):
         if self.math:
@@ -410,7 +410,7 @@ class World:
     def restart(self):
         """A new process for both tutors: nothing survives but the files."""
         self.close()
-        asia_tutor._cores = {}
+        python_tutor._cores = {}
         self.boot()
 
     # Math app
@@ -458,7 +458,7 @@ class World:
 
     # Python tutor
     def py(self, method, path, body=None, expect=200):
-        return self.call(self.asia, method, path, expect, json=body) if body is not None else self.call(self.asia, method, path, expect)
+        return self.call(self.python, method, path, expect, json=body) if body is not None else self.call(self.python, method, path, expect)
 
     def submit(self, code, plan=PLANS, expect=200, **extra):
         turn = self.py("GET", "/state")["turn"]
@@ -598,7 +598,7 @@ def scenario_b(w, r):
     while again["entrance_done"] < 9:
         w.clock.jump(0.15, "the learner writes the next answer")
         again = w.submit(w.solve(again), assisted=again["task_id"] == "task:2")      # the class question: the learner says they had help
-    w.asia_ai.fail.add("asia_practice")      # a simulated provider outage while the first exercise is generated
+    w.python_ai.fail.add("asia_practice")      # a simulated provider outage while the first exercise is generated
     w.clock.jump(0.15, "the learner writes the last answer, with the colon missing again")
     state = w.submit(w.solve(again))
     started, view = state["plan"], w.planned()
@@ -613,7 +613,7 @@ def scenario_b(w, r):
     r.check("the plan starts from the difficulty that came back: Python syntax, in answers 1 and 10", plan["causes"][0]["skill"] == "Python syntax"
             and plan["causes"][0]["turns"] == [0, 9] and plan["steps"][0]["skill"] == "Python syntax", plan["causes"])
     state, row = after, after["history"][0]
-    claimed = next(c for p, c in w.asia_ai.calls if p == "asia_assess" and c["problem"] == start["prompt"])
+    claimed = next(c for p, c in w.python_ai.calls if p == "asia_assess" and c["problem"] == start["prompt"])
     r.step("Read the feedback on the first answer, now that the diagnostic is over", "GET /state", parser=row["parser_error"],
            observations={f: o["result"] for f, o in row["observations"].items()}, graders=row["grader"], diagnosis=row["diagnosis"][0]["text"])
     r.check("the parser decides syntax: a gap, graded deterministically, although the fake model claimed success",
@@ -624,14 +624,14 @@ def scenario_b(w, r):
     r.check("the skills the broken code hid are unknown, not gaps", {o["result"] for f, o in row["observations"].items() if f not in ("Algorithm", "Python syntax")} == {"unknown"}, row["observations"])
     r.check("provider failure: the answers and the plan are saved and the next exercise is pending", state["practice_pending"] is True and len(state["history"]) == 10)
     failed = w.py("POST", "/practice", expect=503)
-    w.asia_ai.fail.clear()
+    w.python_ai.fail.clear()
     state = w.py("POST", "/practice")
     r.step("The next exercise could not be generated; retry", "POST /practice (503 during the simulated outage, then 200)", first_try=failed.json()["detail"],
            exercise=state["title"], prompt=state["prompt"], observes=state["factors"], why=state["why"]["reason"])
     r.check("a fresh syntax slip comes before the plan: a drill on the def header that observes syntax only",
             (state["kind"], state["why"]["rule"], state["why"]["skill_id"], state["why"]["detail"].get("tag"), state["factors"]) ==
             ("notation_drill", "notation_drill", "py.syntax", "def_header", ["Python syntax"]), (state["kind"], state["why"]["detail"], state["factors"]))
-    r.check("the retry did not grade the answer again", [p for p, _ in w.asia_ai.calls].count("asia_assess") == 10 and len(state["history"]) == 10)
+    r.check("the retry did not grade the answer again", [p for p, _ in w.python_ai.calls].count("asia_assess") == 10 and len(state["history"]) == 10)
 
     w.clock.jump(0.1, "the learner writes the drill")
     before = state["skills"]
@@ -926,15 +926,15 @@ def scenario_e(w, r):
             and any("could not be graded with confidence" in line for line in other["uncertain"]) and seen["feedback"].startswith("Assessment uncertain."), other)
     r.check("4. that skill stays unassessed and its goal status did not move", other["readiness"]["state"] == "unassessed" and other["external_gate"]["status"] == "unassessed", other["readiness"])
 
-    asia = w.py("GET", "/explain")
-    why = asia["why_this_question"]
-    cards = {s["label"]: s for s in asia["skills"]}
+    shown = w.py("GET", "/explain")
+    why = shown["why_this_question"]
+    cards = {s["label"]: s for s in shown["skills"]}
     thin = [label for label, s in cards.items() if any("Thin evidence" in line for line in s["uncertain"])]
     lapsed = cards["Object state"]
     r.step("Python: ask why", "GET /explain", why_this_question={k: why[k] for k in ("rule", "label", "reason")}, inputs=why["inputs"],
            estimates={label: s["range_text"] for label, s in cards.items()}, thin_evidence=thin,
            object_state={"counted": lapsed["counted"], "not_counted": lapsed["not_counted"], "uncertain": lapsed["uncertain"], "readiness": lapsed["readiness"]},
-           baseline=asia["baseline"].get("note"))
+           baseline=shown["baseline"].get("note"))
     r.check("1. Python: the open exercise has a rule, a reason and the numbers the rule read", bool(why["rule"] and why["reason"]) and why["rule"] != "none" and bool(why["inputs"]), why)
     r.check("2. Python: counted and uncounted rows carry their reasons", "assisted: not independent evidence" in whys(lapsed["not_counted"])
             and set(whys(lapsed["counted"])) == {"independent, new task family"}, lapsed["not_counted"])
@@ -942,11 +942,11 @@ def scenario_e(w, r):
             and any("latest delayed check showed a gap" in line for line in lapsed["uncertain"]), (thin, lapsed["uncertain"]))
     r.check("4. Python: the skill that failed its delayed check is not ready, and the unmet clause says why", lapsed["readiness"]["state"] == "not_ready"
             and "latest counted outcome is a gap" in lapsed["readiness"]["unmet"], lapsed["readiness"])
-    base = asia["baseline"]
-    r.check("Python: uncalibrated, and scores appear only with enough scored predictions", asia["calibrated"] is False and base["insufficient_data"] == (base["n"] < base["min_scored"])
+    base = shown["baseline"]
+    r.check("Python: uncalibrated, and scores appear only with enough scored predictions", shown["calibrated"] is False and base["insufficient_data"] == (base["n"] < base["min_scored"])
             and (base["scores"] is None) == base["insufficient_data"], base)
-    r.check("Python: no plan, code or grader reason is in the explanation", "total_minutes" not in json.dumps(asia) and "Start a total at 0" not in json.dumps(asia)
-            and "Shown in the submitted work" not in json.dumps(asia))
+    r.check("Python: no plan, code or grader reason is in the explanation", "total_minutes" not in json.dumps(shown) and "Start a total at 0" not in json.dumps(shown)
+            and "Shown in the submitted work" not in json.dumps(shown))
     r.end_state = {"math": {"why": {k: told["why_this_question"][k] for k in ("rule", "label", "reason")}, "goal": mine["readiness"], "uncertain_goal": other["uncertain"],
                             "baseline": {k: told["baseline"][k] for k in ("n", "min_scored", "insufficient_data")}},
                    "python": {"why": {k: why[k] for k in ("rule", "label", "reason")}, "not_ready": lapsed["readiness"],
@@ -1003,7 +1003,7 @@ def isolation(w):
     w.say("")
     w.say("Isolation")
     check("both tutors wrote only inside the temporary directory", w.root.resolve() in w.python_db.resolve().parents
-          and w.root.resolve() in Path(w.app.state.store.root).resolve().parents and asia_tutor.DB == w.python_db)
+          and w.root.resolve() in Path(w.app.state.store.root).resolve().parents and python_tutor.DB == w.python_db)
     if "A" in w.reports:
         check("the Math learner's proof is in the Math files and not in the Python tutor's file", bool(holds(w.math_dir, "3a + 2 = 3b + 2")) and not holds(w.python_db.parent, "3a + 2 = 3b + 2"))
     if "B" in w.reports:
@@ -1066,10 +1066,10 @@ def serve(root, ports=(8765, 8766)):
                 return 1
     root = Path(root)
     (root / "python").mkdir(parents=True, exist_ok=True)
-    asia_tutor.DB, asia_tutor.model, asia_tutor._cores = root / "python" / "asia_tutor.sqlite3", DemoProvider(asia_script()), {}
+    python_tutor.DB, python_tutor.model, python_tutor._cores = root / "python" / "asia_tutor.sqlite3", DemoProvider(python_script()), {}
     config.EXAMPLE = root / "no-example"              # opening Math 290 in the browser imports no supplied history
     servers = [uvicorn.Server(uvicorn.Config(create_app(root / "math", DemoProvider(MATH_SCRIPT)), host="127.0.0.1", port=ports[0], log_level="warning")),
-               uvicorn.Server(uvicorn.Config(asia_tutor.app, host="127.0.0.1", port=ports[1], log_level="warning"))]
+               uvicorn.Server(uvicorn.Config(python_tutor.app, host="127.0.0.1", port=ports[1], log_level="warning"))]
     threads = [threading.Thread(target=server.run, daemon=True) for server in servers]
     for thread in threads:
         thread.start()

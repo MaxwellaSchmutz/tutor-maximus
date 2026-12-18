@@ -23,17 +23,17 @@ All delays in tests and the demo are simulated by moving a patched clock.
 
 | Category | Tested in |
 |---|---|
-| Idea right, syntax wrong | `test_asia_tutor.py`, demo B |
+| Idea right, syntax wrong | `test_python_tutor.py`, demo B |
 | Reasoning right, written form incomplete | `test_math_evidence.py`, demo A |
-| Ambiguous evidence | `test_math_evidence.py`, `test_asia_tutor.py` |
-| Helped work counted as mastery | `test_math_evidence.py`, `test_asia_tutor.py`, demo A |
+| Ambiguous evidence | `test_math_evidence.py`, `test_python_tutor.py` |
+| Helped work counted as mastery | `test_math_evidence.py`, `test_python_tutor.py`, demo A |
 | Repeated submissions | `test_ledger.py`, `test_learner_model.py`, demo B |
 | Prerequisite misdiagnosis | `test_math_evidence.py`, `test_selector_explain.py` |
 | Contradictory extraction | `test_kg_extract.py`, demo C |
 | Uncertainty on sparse evidence | `test_learner_model.py`, `test_selector_explain.py` |
-| Recovery after interruption | `test_core_api.py`, `test_asia_tutor.py`, `test_asia_plan.py`, demo D |
+| Recovery after interruption | `test_core_api.py`, `test_python_tutor.py`, `test_python_plan.py`, demo D |
 | Delayed assessment | `test_learner_model.py`, `test_core_api.py`, demo D |
-| Provider failure | `test_ai_adapter.py`, `test_asia_tutor.py` |
+| Provider failure | `test_ai_adapter.py`, `test_python_tutor.py` |
 | Private-record isolation | `test_isolation.py`, `test_kg_extract.py` |
 
 ## Known limits

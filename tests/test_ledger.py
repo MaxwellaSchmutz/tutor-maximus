@@ -215,7 +215,7 @@ def test_reading_before_the_schema_exists_is_empty(tmp_path):
 
 
 def test_two_files_never_share_observations(tmp_path):
-    math, python = Store(tmp_path / "workspace"), CoreDB(tmp_path / "asia" / "asia.sqlite3")
+    math, python = Store(tmp_path / "workspace"), CoreDB(tmp_path / "python" / "python.sqlite3")
     for made in (math, python):
         ledger.ensure_schema(made)
     put(math, ob(1, course="math290"))

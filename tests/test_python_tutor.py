@@ -10,7 +10,7 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 
-import asia_tutor
+import python_tutor
 from tutor import demo_provider
 from tutor.course_python import FACTORS, IDS, TASKS
 from tutor.demo_provider import DemoProvider
@@ -56,37 +56,37 @@ def clock(monkeypatch):
 
 @pytest.fixture
 def ai(tmp_path, monkeypatch):
-    """A fresh database file and a fake provider. The diagnostic is graded but not planned from (tests/test_asia_plan.py covers that)."""
+    """A fresh database file and a fake provider. The diagnostic is graded but not planned from (tests/test_python_plan.py covers that)."""
     path = tmp_path / "asia" / "asia_tutor.sqlite3"
     path.parent.mkdir()
-    monkeypatch.setattr(asia_tutor, "DB", path)
+    monkeypatch.setattr(python_tutor, "DB", path)
     provider = DemoProvider()
-    monkeypatch.setattr(asia_tutor, "model", provider)
-    monkeypatch.setattr(asia_tutor, "start_plan", graded_only)
-    monkeypatch.setattr(asia_tutor, "look_ahead", lambda turn, row: None)
-    monkeypatch.setattr(asia_tutor, "prepare_soon", asia_tutor.try_prepare)
-    monkeypatch.setattr(asia_tutor, "AT_ONCE", 1)
-    monkeypatch.setattr(asia_tutor.time, "sleep", lambda s: None)
+    monkeypatch.setattr(python_tutor, "model", provider)
+    monkeypatch.setattr(python_tutor, "start_plan", graded_only)
+    monkeypatch.setattr(python_tutor, "look_ahead", lambda turn, row: None)
+    monkeypatch.setattr(python_tutor, "prepare_soon", python_tutor.try_prepare)
+    monkeypatch.setattr(python_tutor, "AT_ONCE", 1)
+    monkeypatch.setattr(python_tutor.time, "sleep", lambda s: None)
     return provider
 
 
 def graded_only():
-    asia_tutor.grade_diagnostic()
-    asia_tutor.try_prepare()
+    python_tutor.grade_diagnostic()
+    python_tutor.try_prepare()
 
 
 def use(monkeypatch, provider):
-    monkeypatch.setattr(asia_tutor, "model", provider)
+    monkeypatch.setattr(python_tutor, "model", provider)
     return provider
 
 
 def diagnostic(monkeypatch, questions):
     """Shorten the diagnostic for a test about what comes after it."""
-    monkeypatch.setattr(asia_tutor, "TASKS", TASKS[:questions])
+    monkeypatch.setattr(python_tutor, "TASKS", TASKS[:questions])
 
 
 def client():
-    return TestClient(asia_tutor.app)
+    return TestClient(python_tutor.app)
 
 
 def send(c, code, plan=PLAN, **extra):
@@ -101,7 +101,7 @@ def entrance(c, upto=None):
 
 
 def sql(query, args=()):
-    with closing(sqlite3.connect(asia_tutor.DB)) as c:
+    with closing(sqlite3.connect(python_tutor.DB)) as c:
         return c.execute(query, args).fetchall()
 
 
@@ -314,7 +314,7 @@ def test_the_page_shows_ranges_and_keeps_relative_urls(ai):
     assert "Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints)" in html
     assert "% estimated success" not in html and "v.range_text" in html and "s.entrance" in html and "s.turn<4" not in html
     for name in ("state", "answer", "draft", "hint", "practice"):
-        assert f"'{name}'" in html and f"'/{name}'" not in html          # Caddy strips the /asia/ prefix: URLs stay relative
+        assert f"'{name}'" in html and f"'/{name}'" not in html          # served under a path prefix: URLs stay relative
     assert 'id="mode"' in html and 'id="hint"' in html and "Why this exercise?" in html and "Recheck due now" in html
 
 
@@ -327,7 +327,7 @@ def test_a_new_client_on_the_same_database_resumes_the_same_turn_prompt_and_serv
     assert c.post("/draft", json=draft).json() == {"turn": 1, "saved": True}
     assert c.post("/draft", json=dict(draft, plan="half a plan, then more")).status_code == 200      # an upsert, not a second row
     before = c.get("/state").json()
-    monkeypatch.setattr(asia_tutor, "_cores", {})                     # a restarted process has no cached handle
+    monkeypatch.setattr(python_tutor, "_cores", {})                     # a restarted process has no cached handle
     resumed = client().get("/state").json()
     assert (resumed["turn"], resumed["title"], resumed["prompt"], resumed["factors"]) == (1, TASKS[1][0], TASKS[1][1], before["factors"])
     assert resumed["draft"] == {k: v for k, v in dict(draft, plan="half a plan, then more").items() if k != "turn"} and resumed["mode"] == "independent"
@@ -459,7 +459,7 @@ def test_exam_mode_stores_feedback_and_withholds_it_until_the_next_turn(ai, monk
 # rows written before this version
 
 def old_posterior(rows):
-    """The estimate asia_tutor.py computed before the shared core, kept here as the reference."""
+    """The estimate python_tutor.py computed before the shared core, kept here as the reference."""
     counts = {f: [1, 1] for f in FACTORS}
     for row in rows:
         if row["assisted"]:
@@ -494,7 +494,7 @@ def legacy_rows():
 
 def test_legacy_rows_without_new_keys_load_and_backfill_to_the_same_estimates(ai, monkeypatch, clock):
     rows = legacy_rows()
-    with closing(sqlite3.connect(asia_tutor.DB)) as c, c:              # the table exactly as the previous version created it
+    with closing(sqlite3.connect(python_tutor.DB)) as c, c:              # the table exactly as the previous version created it
         c.execute("CREATE TABLE IF NOT EXISTS turns (turn INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         c.executemany("INSERT INTO turns VALUES (?,?)", [(n, json.dumps(row)) for n, row in enumerate(rows)])
     c = client()
@@ -515,7 +515,7 @@ def test_legacy_rows_without_new_keys_load_and_backfill_to_the_same_estimates(ai
     assert {(r[0], r[5]) for r in stored if r[1] == "py.syntax"} == {("0", "deterministic"), ("1", "ai_single"), ("2", "ai_single"),
                                                                      ("3", "ai_single"), ("4", "deterministic")}
     assert sql("SELECT COUNT(*) FROM core_meta WHERE key='asia_backfill_v1'") == [(1,)]
-    monkeypatch.setattr(asia_tutor, "_cores", {})                      # a second start changes nothing
+    monkeypatch.setattr(python_tutor, "_cores", {})                      # a second start changes nothing
     assert client().get("/state").json()["skills"] == s["skills"] and len(sql("SELECT 1 FROM lm_observations")) == len(stored)
     assert c.get("/explain").status_code == 200
     after = send(c, ENTRANCE[2])                                        # a new turn on top of old rows
@@ -532,19 +532,19 @@ def test_the_stored_prior_is_the_estimate_a_replay_makes_before_each_observation
     for n in range(3):
         clock.now = T0 + 60 * n
         assert send(c, ENTRANCE[n] if n != 1 else ENTRANCE[1] + "# bad\n").status_code == 200
-    rows = ledger.observations(asia_tutor.core(), "python", "py.algorithm")
+    rows = ledger.observations(python_tutor.core(), "python", "py.algorithm")
     assert [r.outcome for r in rows] == ["success"] * 3 and [r.source_id for r in rows] == ["0", "1", "2"]
     for index, row in enumerate(rows):
         replayed = learner_model.estimate(rows[:index], row.created)
         assert (row.prior["mean"], row.prior["n_effective"]) == (replayed["mean"], replayed["n_effective"]) and row.prior["n_effective"] == index
-    iteration = ledger.observations(asia_tutor.core(), "python", "py.iteration")
+    iteration = ledger.observations(python_tutor.core(), "python", "py.iteration")
     assert [r.outcome for r in iteration] == ["success", "gap"] and iteration[1].prior["mean"] == pytest.approx(2 / 3)
 
 
 # a release rollback: rows written here must stay readable by the release before the shared core
 
 def older_release_state(rows):
-    """The read rule of the asia_tutor.py that was on main before this branch, copied as the reference.
+    """The read rule of the python_tutor.py that was on main before this branch, copied as the reference.
 
     It served TASKS[row count] for the first four rows and after that unpacked the latest row's
     'practice' into (title, prompt, factors); its /state is the deployed health check.
@@ -589,7 +589,7 @@ def test_a_row_left_pending_by_a_provider_failure_stays_readable_by_the_older_re
     s = send(c, ENTRANCE[3]).json()                                           # fourth row; its practice could not be generated
     assert s["practice_pending"] is True and s["turn"] == 4 and s["history"][3]["practice"] is None
     title, prompt, factors = older_release_state(stored_rows())               # the older /state would answer, not raise
-    assert (title, prompt, factors) == (asia_tutor.PENDING, "", [])
+    assert (title, prompt, factors) == (python_tutor.PENDING, "", [])
     assert stored_rows()[-1]["practice_pending"] is True
     fake.fail.clear()
     ready = c.post("/practice").json()
@@ -616,7 +616,7 @@ def test_hints_on_every_turn_do_not_keep_selection_on_one_skill(ai, monkeypatch)
         assert s["history"][-1]["condition"] == "assisted"
     skills = aimed_skills(s, 4)
     runs = [len(list(group)) for _, group in __import__("itertools").groupby(skills)]
-    assert max(runs) <= asia_tutor.STUCK, skills                              # at most two turns in a row on one skill
+    assert max(runs) <= python_tutor.STUCK, skills                              # at most two turns in a row on one skill
     assert set(skills) == {"py.recursion", "py.object_state"}, skills         # Object state is practised between the Recursion attempts
     assert skills.count("py.object_state") >= 4
     assert s["skills"]["Recursion"]["n_effective"] == 1                       # the unaided diagnostic answer; helped work counts for nothing
@@ -637,7 +637,7 @@ def test_answers_that_cannot_be_graded_do_not_keep_selection_on_one_skill(ai, mo
             assert s["history"][-1]["observations"]["Object state"]["result"] == "unknown"
     skills = aimed_skills(s, 4) + [s["skill_id"]]
     runs = [len(list(group)) for key, group in __import__("itertools").groupby(skills) if key == "py.object_state"]
-    assert max(runs) == asia_tutor.STUCK and len(runs) >= 3, skills           # two uncounted turns, then another skill, then it comes back
+    assert max(runs) == python_tutor.STUCK and len(runs) >= 3, skills           # two uncounted turns, then another skill, then it comes back
     assert len(set(skills)) >= 2 and s["skills"]["Object state"]["n_effective"] == 1
 
 
@@ -676,8 +676,8 @@ def exam_world(monkeypatch, tmp_path, name, code, lead):
     path = tmp_path / name / "asia_tutor.sqlite3"
     path.parent.mkdir()
     diagnostic(monkeypatch, 4)
-    monkeypatch.setattr(asia_tutor, "DB", path)
-    monkeypatch.setattr(asia_tutor, "model", DemoProvider())
+    monkeypatch.setattr(python_tutor, "DB", path)
+    monkeypatch.setattr(python_tutor, "model", DemoProvider())
     c = client()
     before = entrance(c)
     for n in range(4, lead):
@@ -709,10 +709,10 @@ def test_exam_practice_shows_nothing_derived_from_the_withheld_turn(ai, monkeypa
         text = json.dumps({k: v for k, v in s.items() if k != "history"}) + json.dumps([{k: v for k, v in r.items() if k not in ("code", "plan", "problem")} for r in s["history"][-1:]])
         assert "def_header" not in text and "Syntax drill" not in text and "notation_drill" not in text and "Line 1" not in text
         assert s["kind"] not in ("notation_drill", "independent_check") and s["why"]["detail"].get("tag") is None
-    monkeypatch.setattr(asia_tutor, "DB", tmp_path / "broken" / "asia_tutor.sqlite3")
+    monkeypatch.setattr(python_tutor, "DB", tmp_path / "broken" / "asia_tutor.sqlite3")
     saved = stored_rows()[-1]
     assert saved["observations"]["Python syntax"]["result"] == "gap" and saved["gap"]["syntax_tag"] == "def_header"    # stored in full
-    practice = [ctx for p, ctx in asia_tutor.model.calls if p == "asia_practice"]
+    practice = [ctx for p, ctx in python_tutor.model.calls if p == "asia_practice"]
     assert all(ctx["observations"] is None for ctx in practice[-1:])
     # the next submission releases it: the gap, the moved estimate and the real explanation appear
     released = send(c, anything(8)).json()
@@ -746,7 +746,7 @@ def test_hints_are_refused_when_working_alone_and_worded_by_mode(ai, monkeypatch
         r = c.post("/hint", json={"turn": 2, "plan": PLAN, "code": "", "mode": mode})
         assert r.status_code == 200, r.text
     prompts = [system for purpose, system in fake.systems if purpose == "asia_hint"]
-    assert len(set(prompts)) == 3 and all(p.startswith(asia_tutor.HINT) for p in prompts)
+    assert len(set(prompts)) == 3 and all(p.startswith(python_tutor.HINT) for p in prompts)
     assert "one short pointer" in prompts[0] and "next step" in prompts[1] and "homework" in prompts[2]
     assert [ctx["mode"] for p, ctx in fake.calls if p == "asia_hint"] == ["hints", "guided", "homework"]
     assert c.get("/state").json()["draft"]["mode"] == "homework"
@@ -769,8 +769,8 @@ def test_cross_site_posts_are_refused_and_the_local_app_serves_loopback_names_on
     assert c.get("/state", headers={"Host": "tutor.example"}).status_code == 200
     assert c.post("/practice", headers=hosted).status_code == 200
     assert c.post("/practice", headers=dict(hosted, Origin="https://evil.example")).status_code == 403
-    # started as `python asia_tutor.py` there is no login, so a name that merely resolves to this machine is refused
-    monkeypatch.setattr(asia_tutor, "local_only", True)
+    # started as `python python_tutor.py` there is no login, so a name that merely resolves to this machine is refused
+    monkeypatch.setattr(python_tutor, "local_only", True)
     for path in ("/state", "/explain", "/graph", "/"):
         assert c.get(path, headers={"Host": "attacker.example"}).status_code == 403
         assert c.get(path, headers={"Host": "attacker.example:8766"}).status_code == 403
@@ -785,13 +785,13 @@ def test_cross_site_posts_are_refused_and_the_local_app_serves_loopback_names_on
 def test_backfilled_priors_equal_a_replay_and_the_history_is_read_once(ai, monkeypatch):
     from tutor import learner_model, ledger
     rows = legacy_rows()
-    with closing(sqlite3.connect(asia_tutor.DB)) as c, c:
+    with closing(sqlite3.connect(python_tutor.DB)) as c, c:
         c.execute("CREATE TABLE IF NOT EXISTS turns (turn INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         c.executemany("INSERT INTO turns VALUES (?,?)", [(n, json.dumps(row)) for n, row in enumerate(rows)])
     reads = []
     real = ledger.observations
     monkeypatch.setattr(ledger, "observations", lambda *args, **kwargs: reads.append(args[1:]) or real(*args, **kwargs))
-    db = asia_tutor.core()                                                    # runs the backfill
+    db = python_tutor.core()                                                    # runs the backfill
     assert len(reads) == 1                                                    # one read for the whole history, not one per inserted row
     monkeypatch.setattr(ledger, "observations", real)
     for skill in IDS:
@@ -804,7 +804,7 @@ def test_backfilled_priors_equal_a_replay_and_the_history_is_read_once(ai, monke
 
 
 def test_format_lays_out_valid_python_and_leaves_the_rest_alone(ai):
-    client = TestClient(asia_tutor.app)
+    client = TestClient(python_tutor.app)
     ask = lambda code: client.post("/format", json={"code": code}).json()["code"]
     assert ask("def f( x ):\n  return x+1") == "def f(x):\n    return x + 1\n"
     assert ask("x = 1\n") == "x = 1\n"
@@ -816,10 +816,10 @@ def test_format_lays_out_valid_python_and_leaves_the_rest_alone(ai):
 
 def test_the_diagnostic_shows_nothing_about_any_answer_until_all_are_graded(ai, monkeypatch):
     """Right and wrong answers look the same."""
-    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    monkeypatch.setattr(python_tutor, "start_plan", lambda: None)
     seen = {}
     for kind in ("right", "wrong"):
-        monkeypatch.setattr(asia_tutor, "DB", asia_tutor.DB.with_name(kind + ".sqlite3"))
+        monkeypatch.setattr(python_tutor, "DB", python_tutor.DB.with_name(kind + ".sqlite3"))
         c = client()
         fresh = c.get("/state").json()
         assert (fresh["diagnostic"], fresh["mode"]) == ("questions", "independent")
@@ -839,7 +839,7 @@ def test_the_diagnostic_shows_nothing_about_any_answer_until_all_are_graded(ai, 
         rows = [{k: v for k, v in r.items() if k not in ("code", "created")} for r in s["history"]]
         return json.dumps([{k: v for k, v in s.items() if k not in ("history", "now")}, rows])
     assert all(public(right) == public(wrong) for right, wrong in seen.values())
-    asia_tutor.grade_diagnostic()
+    python_tutor.grade_diagnostic()
     s = c.get("/state").json()
     assert s["diagnostic"] is None and s["mode"] == "guided" and s["skills"]["Python syntax"]["n_effective"] == 1     # the same broken code ten times counts once
     assert all(r["feedback"] and "withheld" not in r and "ungraded" not in r for r in s["history"])
@@ -851,13 +851,13 @@ def test_an_answer_graded_by_the_earlier_release_is_withheld_too(ai):
     row = stored_rows()[0]
     row.update(observations={"Algorithm": {"result": "gap", "quote": "", "reason": "graded at once"}}, feedback="graded at once")
     del row["ungraded"]
-    with closing(sqlite3.connect(asia_tutor.DB)) as db, db:
+    with closing(sqlite3.connect(python_tutor.DB)) as db, db:
         db.execute("UPDATE turns SET body=?", (json.dumps(row),))
     assert "graded at once" not in c.get("/state").text
 
 
 def test_grading_that_stops_half_way_continues_without_grading_again(ai, monkeypatch):
-    monkeypatch.setattr(asia_tutor, "start_plan", lambda: None)
+    monkeypatch.setattr(python_tutor, "start_plan", lambda: None)
     c = client()
     entrance(c)
     asked = []
@@ -865,18 +865,18 @@ def test_grading_that_stops_half_way_continues_without_grading_again(ai, monkeyp
     def fails_on_the_fourth(context):
         asked.append(context["problem"])
         if len(asked) in (4, 5, 6):
-            raise asia_tutor.AIUnavailable("down")
+            raise python_tutor.AIUnavailable("down")
         return demo_provider.asia_assess(context)
     use(monkeypatch, DemoProvider({"asia_assess": fails_on_the_fourth}))
-    with pytest.raises(asia_tutor.AIUnavailable):
-        asia_tutor.grade_diagnostic()
+    with pytest.raises(python_tutor.AIUnavailable):
+        python_tutor.grade_diagnostic()
     s = c.get("/state").json()
     assert s["diagnostic"] == "review" and all(r["withheld"] for r in s["history"]) and sql("SELECT turn FROM marks") == [(0,), (1,), (2,)]
     assert sql("SELECT COUNT(*) FROM lm_observations") == [(0,)]
-    asia_tutor.grade_diagnostic()
+    python_tutor.grade_diagnostic()
     assert asked == [t[1] for t in TASKS[:3]] + [TASKS[3][1]] * 3 + [t[1] for t in TASKS[3:]] and c.get("/state").json()["diagnostic"] is None
     count = sql("SELECT COUNT(*) FROM lm_observations")
-    asia_tutor.grade_diagnostic()
+    python_tutor.grade_diagnostic()
     assert len(asked) == 13 and sql("SELECT COUNT(*) FROM lm_observations") == count
 
 
@@ -923,6 +923,51 @@ def test_reset_erases_the_record_only_when_the_count_matches_and_keeps_a_copy(ai
     done = c.post("/reset", json={"turns": 1}).json()
     s = c.get("/state").json()
     assert done["erased"] == 1 and {k: v for k, v in s.items() if k != "now"} == {k: v for k, v in fresh.items() if k != "now"}
-    with closing(sqlite3.connect(asia_tutor.DB.with_name(done["copy"]))) as old:
+    with closing(sqlite3.connect(python_tutor.DB.with_name(done["copy"]))) as old:
         assert old.execute("SELECT COUNT(*) FROM turns").fetchone() == (1,)
     assert send(c, ENTRANCE[0]).json()["turn"] == 1
+
+
+# behind the gateway of the main service
+
+def test_behind_the_gateway_only_the_gateway_is_answered(ai, monkeypatch):
+    monkeypatch.setattr(python_tutor, "gateway", True)
+    c = TestClient(python_tutor.app, follow_redirects=False)
+    draft = {"turn": 0, "plan": "p", "code": ""}
+    for r in (c.get("/"), c.get("/state"), c.get("/theme.css"), c.post("/draft", json=draft), c.post("/reset", json={"turns": 0})):
+        assert r.status_code == 303 and r.headers["location"] == "/" and "turn" not in r.text      # the old link lands on the sign-in page
+    assert not python_tutor.DB.exists()                                         # nothing was opened or written
+    health = c.get("/health")                                                 # the container check: no header, no learner data
+    assert health.status_code == 200 and health.json() == {"ok": True}
+    signed = {"X-Tutor-Gateway": "1", "X-Tutor-User": "someone", "Host": "tutor.example"}
+    assert c.get("/", headers=signed).status_code == 200 and c.get("/state", headers=signed).json()["turn"] == 0
+    # Host and Origin arrive unchanged, so the cross-site rule still holds
+    assert c.post("/draft", json=draft, headers=dict(signed, Origin="https://tutor.example")).status_code == 200
+    assert c.post("/draft", json=draft, headers=dict(signed, Origin="https://evil.example")).status_code == 403
+    monkeypatch.setattr(python_tutor, "gateway", False)                         # standalone: as before
+    assert c.get("/").status_code == 200 and c.get("/state").status_code == 200 and c.get("/health").json() == {"ok": True}
+
+
+def test_the_page_uses_the_shared_theme_and_names_no_one(ai, monkeypatch, tmp_path):
+    c = client()
+    html = c.get("/").text
+    assert 'href="theme.css"' in html and 'src="shell.js"' in html and '<body data-course="Python">' in html
+    assert ":root{" not in html and "--bg:" not in html                       # colours come from theme.css only
+    assert "Asia" not in html and "asia" not in html.replace("'asia-", "")    # the browser storage keys keep their old names
+    assert "--accent:" in c.get("/theme.css").text and "<svg" in c.get("/mark.svg").text
+    assert c.get("/shell.js").status_code in (200, 404)
+    monkeypatch.setattr(python_tutor, "ROOT", tmp_path)                         # a file that is not there is a plain 404
+    for name in ("shell.js", "theme.css", "mark.svg"):
+        assert c.get("/" + name).status_code == 404
+
+
+def test_the_database_setting_has_a_new_name_and_still_reads_the_old_one(tmp_path):
+    import os, subprocess, sys
+    def chosen(**names):
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHON_TUTOR_DB", "ASIA_TUTOR_DB")}
+        out = subprocess.run([sys.executable, "-c", "import python_tutor; print(python_tutor.DB)"], env={**env, **names}, cwd=python_tutor.ROOT, capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+    old, new = str(tmp_path / "old.sqlite3"), str(tmp_path / "new.sqlite3")
+    assert chosen(ASIA_TUTOR_DB=old) == old and chosen(PYTHON_TUTOR_DB=new, ASIA_TUTOR_DB=old) == new
+    assert chosen() == str(python_tutor.ROOT / "data" / "asia_tutor.sqlite3")      # the default file keeps its name: saved work lives there
+    assert not (tmp_path / "old.sqlite3").exists() and not (tmp_path / "new.sqlite3").exists()

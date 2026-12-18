@@ -569,7 +569,7 @@ def test_python_course_runs_end_to_end_from_ledger_rows_to_an_explained_decision
     from tutor import course_python, kgraph, learner_model, ledger, predict_eval, registry
     from tutor.coredb import CoreDB
 
-    db = CoreDB(tmp_path / "asia" / "asia.sqlite3")
+    db = CoreDB(tmp_path / "python" / "python.sqlite3")
     ledger.ensure_schema(db)
     registry.install(db, course_python.SPEC, now=NOW)
     g = kgraph.graph(db, course_python.COURSE_ID)

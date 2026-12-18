@@ -8,6 +8,8 @@ services:
       TUTOR_PORT: 8765
       TUTOR_DATA_DIR: /app/data
       TUTOR_PASSWORD: ${TUTOR_PASSWORD:?Set a strong TUTOR_PASSWORD in .env for container access}
+      PYTHON_TUTOR_URL: http://python:8766
+    depends_on: [python]
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
@@ -19,5 +21,24 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 1g
     cpus: 1.0
+  # The Python course. It has no port of its own: the tutor service signs people in and forwards /python/* here.
+  python:
+    build: .
+    command: ["uvicorn", "python_tutor:app", "--host", "0.0.0.0", "--port", "8766"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TUTOR_GATEWAY: "1"
+      TUTOR_DATA_DIR: /app/data
+      PYTHON_TUTOR_DB: /app/data/asia_tutor.sqlite3
+    volumes:
+      - python-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=4)"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
 volumes:
   tutor-data:
+  python-data:

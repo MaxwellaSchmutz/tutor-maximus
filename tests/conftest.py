@@ -1,7 +1,7 @@
 """Hermetic defaults for every test run; this file is imported before any test module.
 
 Without it a bare `pytest` would resolve tutor.config.DATA to the real data/ folder,
-load the real .env and let asia_tutor open data/asia_tutor.sqlite3. The environment is
+load the real .env and let python_tutor open data/asia_tutor.sqlite3. The environment is
 therefore pointed at a scratch directory before anything imports `tutor`.
 
 TUTOR_REAL_DATA_TESTS=1 opts in to the tests that read the operator's own course
@@ -25,12 +25,14 @@ SCRATCH = Path(tempfile.mkdtemp(prefix="tutor-maximus-tests-"))
 atexit.register(shutil.rmtree, SCRATCH, ignore_errors=True)
 
 (SCRATCH / "data").mkdir()
-(SCRATCH / "asia").mkdir()
+(SCRATCH / "python").mkdir()
 (SCRATCH / "empty.env").write_text("", encoding="utf-8")
 if not (REAL_DATA and os.environ.get("TUTOR_DATA_DIR")):
     os.environ["TUTOR_DATA_DIR"] = str(SCRATCH / "data")
 os.environ["TUTOR_ENV_FILE"] = str(SCRATCH / "empty.env")
-os.environ["ASIA_TUTOR_DB"] = str(SCRATCH / "asia" / "asia_tutor.sqlite3")
+os.environ["PYTHON_TUTOR_DB"] = str(SCRATCH / "python" / "asia_tutor.sqlite3")
+for _name in ("ASIA_TUTOR_DB", "TUTOR_GATEWAY", "PYTHON_TUTOR_URL", "TUTOR_ACCOUNTS", "TUTOR_OWNER_NAME", "TUTOR_LEARNER_NAME", "TUTOR_LEARNER_PASSWORD"):
+    os.environ.pop(_name, None)      # the developer's shell must not reach a test
 # The supplied-history folder holds a private chat export that Conversation.initialize would copy into
 # every math290 test database. Only the opt-in real-data run may read it.
 if not REAL_DATA:

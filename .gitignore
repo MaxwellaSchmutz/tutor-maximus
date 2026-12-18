@@ -5,8 +5,8 @@
 !/.dockerignore
 !/.env.example
 !/app.py
-!/asia_tutor.py
-!/asia_tutor.html
+!/python_tutor.py
+!/python_tutor.html
 !/launch.py
 !/Start Tutor.cmd
 !/policy.json
@@ -67,15 +67,16 @@
 !/tests/test_selector_explain.py
 !/tests/test_predict_eval.py
 !/tests/test_codecheck.py
-!/tests/test_asia_tutor.py
-!/tests/test_asia_plan.py
-!/tests/test_asia_teach.py
+!/tests/test_python_tutor.py
+!/tests/test_python_plan.py
+!/tests/test_python_teach.py
 !/tests/test_math_evidence.py
 !/tests/test_kg_extract.py
 !/tests/test_core_api.py
 !/tests/test_theme.py
 !/tests/test_demo.py
 !/tests/test_isolation.py
+!/tests/test_accounts.py
 !/scripts/demo.py
 !/scripts/ingest_course.py
 !/scripts/eval_predictions.py

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-import asia_tutor
+import python_tutor
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("demo_script", ROOT / "scripts" / "demo.py")
@@ -21,7 +21,7 @@ spec.loader.exec_module(demo)
 
 
 def patched():
-    return time.time, asia_tutor.DB, asia_tutor.model, demo.config.EXAMPLE
+    return time.time, python_tutor.DB, python_tutor.model, demo.config.EXAMPLE
 
 
 @pytest.fixture(scope="module")

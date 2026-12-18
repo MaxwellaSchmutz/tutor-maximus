@@ -2,7 +2,7 @@
 
 Each stage is one or more model calls whose output is validated here. A quote the learner did
 not write, a turn that was not supplied, or an unknown skill or course unit never gets through.
-The plan orders practice; it never changes evidence or estimates. asia_tutor.py stores the
+The plan orders practice; it never changes evidence or estimates. python_tutor.py stores the
 output of every stage, so a build that stops continues where it was.
 """
 from .course_python import FACTORS, UNITS
