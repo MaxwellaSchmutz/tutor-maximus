@@ -31,7 +31,7 @@ LEARNER_NAME = os.environ.get("TUTOR_LEARNER_NAME") or "asia"
 # Unset: the learner name is the password on a loopback service without TUTOR_PASSWORD, and the learner cannot sign in on a protected one.
 LEARNER_PASSWORD = os.environ.get("TUTOR_LEARNER_PASSWORD", "")
 # Optional override: a JSON list of {"name","password","space"}; space is "workspace" or "python".
-# A row may add "courses": the lesson-loop courses the account opens. Without it the space decides.
+# A row may add "courses": the lesson-loop courses the account opens and is shown. Without it the space decides.
 ACCOUNTS = os.environ.get("TUTOR_ACCOUNTS", "")
 # Base URL of the Python course service; /python/* is forwarded there. Empty: that course is not running here.
 PYTHON_URL = os.environ.get("PYTHON_TUTOR_URL", "").rstrip("/")

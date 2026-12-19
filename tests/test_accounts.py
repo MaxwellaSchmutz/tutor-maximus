@@ -485,3 +485,24 @@ def test_the_workspace_names_no_person(tmp_path):
     app = create_app(tmp_path, DemoProvider())
     assert json.loads(app.state.store.one("SELECT value FROM meta WHERE key='profile'")["value"]) == {"name": "", "onboarded": False}
     assert TestClient(app).get("/api/bootstrap").json()["profile"]["name"] == "maxwell"      # the account name, until the learner types one
+
+
+def test_the_list_of_courses_of_an_account_decides_what_it_opens_and_is_shown(app, python, mathloop, monkeypatch):
+    import json
+    accounts = [{"name": "both", "password": "pw-both", "space": "python", "courses": ["python", "proofs290"]},
+                {"name": "wide", "password": "pw-wide", "space": "workspace", "courses": ["proofs290", "python"]},
+                {"name": "none", "password": "pw-none", "space": "python", "courses": []},
+                {"name": "plain", "password": "pw-plain", "space": "workspace", "courses": []}]
+    monkeypatch.setattr(config, "ACCOUNTS", json.dumps(accounts))
+    both, wide, none, plain = (signed(app, {"name": a["name"], "password": a["password"]}) for a in accounts)
+    listed = lambda client: [(c["id"], c["kind"], c["href"]) for c in client.get("/api/home").json()["courses"]]
+    assert listed(both) == [("python", "python", "/python/"), ("proofs290", "course", "/course/proofs290/")]
+    assert both.get("/python/state").status_code == 200 and both.get("/course/proofs290/state").status_code == 200
+    assert both.get("/api/courses").status_code == 403                  # the space still decides the workspace
+    cards = listed(wide)
+    assert cards[:2] == [("proofs290", "course", "/course/proofs290/"), ("python", "python", "/python/")] and {c[1] for c in cards[2:]} == {"workspace"}
+    assert wide.get("/python/state").status_code == 200 and wide.get("/api/courses").status_code == 200
+    assert listed(none) == [] and none.get("/python/").status_code == 403 and none.get("/python/state").status_code == 403
+    assert none.get("/course/proofs290/state").status_code == 403
+    assert {c[1] for c in listed(plain)} == {"workspace"} and plain.get("/python/state").status_code == 403
+    assert not any("chat workspace" in c["title"] for c in plain.get("/api/home").json()["courses"])

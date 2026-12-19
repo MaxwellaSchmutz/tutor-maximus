@@ -6,6 +6,12 @@ EC2 checkout: `/opt/tutor/repo`. Compose project `tutor` (`deploy/ec2.yaml`), po
 
 Push to `main`. A timer runs `deploy/update.sh` every five minutes: it fast-forwards, builds, waits for both containers to be healthy, then records the revision in `/opt/tutor/deployed-revision`. Nothing on the server runs the tests, so only push a revision that passed locally. Roll back with `git revert` and push.
 
+A revert that takes a service out of `deploy/ec2.yaml` (for example `mathloop`) does not stop its container: `update.sh` starts what the file lists and leaves the rest running on the old image. Remove it by hand after the reverted revision is deployed. Its database file stays in `/opt/tutor/data`.
+
+```sh
+sudo docker compose -p tutor -f /opt/tutor/repo/deploy/ec2.yaml up -d --wait --remove-orphans
+```
+
 ```sh
 sudo systemctl start tutor-update.service                              # release now
 sudo journalctl -u tutor-update.service -n 60 --no-pager
@@ -47,7 +53,7 @@ curl -sI https://tutor.rexmaximus.click/asia/ | head -n 3    # expect 302 and lo
 
 `/` is the sign-in page. `service.env` sets the accounts: `TUTOR_OWNER_NAME` (default `maxwell`) with `TUTOR_PASSWORD` opens the workspace; `TUTOR_LEARNER_NAME` (default `asia`) with `TUTOR_LEARNER_PASSWORD` opens the Python course. Without `TUTOR_LEARNER_PASSWORD` the learner cannot sign in. `TUTOR_ACCOUNTS` replaces both with a JSON list of `{"name","password","space"}`, space `workspace` or `python`. Wrong passwords are counted per caller address and name, ten a minute.
 
-A `TUTOR_ACCOUNTS` row may add `"courses"`, a list of lesson-loop courses (`python`, `proofs290`); without it a `workspace` account gets `proofs290` and a `python` account gets `python`.
+A `TUTOR_ACCOUNTS` row may add `"courses"`, a list of lesson-loop courses (`python`, `proofs290`); without it a `workspace` account gets `proofs290` and a `python` account gets `python`. The list decides which of `/python/` and `/course/<id>/` the account opens and which lesson courses its list shows; the space decides only whether it has the chat workspace.
 
 ## Math 290 lesson loop
 

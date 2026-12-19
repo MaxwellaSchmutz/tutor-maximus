@@ -221,7 +221,7 @@ def create_app(root=None, ai_override=None):
                 if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
                     return RedirectResponse("/", 303)
                 return JSONResponse({"detail": "Sign in to continue."}, 401)
-            if loop not in session["courses"] if loop else session["space"] != "python":
+            if (loop or "python") not in session["courses"]:
                 return JSONResponse({"detail": "This course is not part of this account."}, 403)
         if path.startswith(("/api/", "/v1/", "/assessment-imports")) and path not in ("/api/login", "/api/bootstrap"):
             if not session:
@@ -390,8 +390,13 @@ def create_app(root=None, ai_override=None):
     @app.get("/api/home")
     async def home(request: Request):
         session = request.state.session
+        # The account's lesson courses, in its own order. One that is not running here is left out, except the Python course, which says so.
+        loops = [await python_card(request) if cid == "python" else
+                 await loop_card(request, {"id": cid, "title": config.LOOPS[cid]["title"], "kind": "course", "href": "", "status": "", "next": ""},
+                                 loop_client(cid), "/course/" + cid + "/")
+                 for cid in session["courses"] if cid == "python" or loop_client(cid)]
         if session["space"] == "python":
-            cards = [await python_card(request)]
+            cards = loops
         else:
             active = {r["course_id"] for r in store.rows("SELECT DISTINCT course_id FROM chat_sessions WHERE status='active'")}
             words = {"ready": "Ready", "preparing": "Preparing materials", "needs_preparation": "Needs materials"}
@@ -399,11 +404,9 @@ def create_app(root=None, ai_override=None):
             cards = [{"id": c["id"], "title": c["title"], "kind": "workspace", "href": "/workspace?course=" + quote(c["id"], safe=""),
                       "status": words.get(c["status"], c["status"] or "Ready"), "next": "Continue your session" if c["id"] in active else "Start a session"}
                      for c in store.rows("SELECT id,title,status FROM courses ORDER BY created") if c["id"] != "cs"]
-            # A lesson-loop course that runs here comes first. The older pages of the same subject are then named for what they are.
-            loops = [await loop_card(request, {"id": cid, "title": config.LOOPS[cid]["title"], "kind": "course", "href": "", "status": "", "next": ""},
-                                     loop_client(cid), "/course/" + cid + "/") for cid in session["courses"] if cid in config.LOOPS and loop_client(cid)]
-            if loops:
-                cards = loops + [{**c, "title": c["title"] + " · chat workspace"} for c in cards]
+            # The lesson courses come first. Beside one of the same subject, the older pages are named for what they are.
+            named = any(c["kind"] == "course" for c in loops)
+            cards = loops + [{**c, "title": c["title"] + " · chat workspace"} if named else c for c in cards]
         return {"user": {"name": session["name"]}, "csrf": session["csrf"], "courses": cards}
 
     @app.get("/python")
@@ -412,7 +415,7 @@ def create_app(root=None, ai_override=None):
 
     @app.api_route("/python/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE"])
     async def python_gateway(path: str, request: Request):
-        """Forward to the Python course service. The guard has already required a python-space session and a same-origin request."""
+        """Forward to the Python course service. The guard has already required a session whose account has the course and a same-origin request."""
         return await forward(python_client(), path, request)
 
     @app.get("/course/{course_id}")
