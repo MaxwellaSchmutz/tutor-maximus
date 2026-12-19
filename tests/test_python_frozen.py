@@ -115,3 +115,17 @@ def test_a_python_session_sends_only_the_frozen_prompts_under_the_stored_purpose
     lesson = next(context for p, context in ai.calls if p == "asia_lesson")
     assert lesson["approach"] in teach.APPROACHES.values() and "python" in lesson["learner_answer"] and "proof" not in lesson["learner_answer"]
     assert "parser_error" in next(context for p, context in ai.calls if p == "asia_lesson_grade")
+
+
+def test_a_quote_of_python_is_matched_as_before_and_a_proof_quote_needs_text():
+    import loop_course_stub
+    from tutor import courses
+    # Any text that is not empty and occurs in the answer keeps its verdict, spaces alone included; nothing looser is accepted.
+    assert courses.quoted(course_python, " ", "x = 1", "") == " " and courses.quoted(course_python, "\n", "", "a\nb") == "\n"
+    assert courses.quoted(course_python, "", "x = 1") is None and courses.quoted(course_python, "x=1", "x = 1") is None
+    assert courses.quoted(course_python, None, "x = 1") is None and courses.quoted(course_python, " ", "x=1") is None
+    assert courses.quoted(loop_course_stub, " ", "a b") is None
+    code = "for x in y:\n    pass\n"
+    review = {"observations": {"Iteration and indexing": {"result": "success", "quote": " ", "reason": "r"}, "Types and conversion": {"result": "gap", "quote": "", "reason": "r"}}}
+    obs, _ = python_tutor.grade(review, ["Iteration and indexing", "Types and conversion"], "", code, None, python_tutor.STATIC.facts(code), {})
+    assert obs["Iteration and indexing"]["reason"] != "evidence quote not found" and obs["Types and conversion"] == {"result": "unknown", "quote": "", "reason": "evidence quote not found"}

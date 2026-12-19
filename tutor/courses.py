@@ -85,15 +85,17 @@ LOOSE = "$ \t\r\n"       # what a model drops or adds when it copies a line of T
 def quoted(course, quote, *texts):
     """The learner's own words a quote points at, or None.
 
-    Code must match exactly. In a proof the $ signs and spaces of the quote may differ, and so may the stop a model
-    ends a cut sentence with; the stretch of the learner's text is returned.
+    Code must match exactly, and any text that is not empty counts. In a proof the quote must hold more than spaces;
+    its $ signs and spaces may differ, and so may the stop a model ends a cut sentence with; the stretch of the
+    learner's text is returned.
     """
-    if not isinstance(quote, str) or not quote.strip():
+    proof = course.ANSWER == "proof"
+    if not isinstance(quote, str) or not (quote.strip() if proof else quote):
         return None
     if any(quote in t for t in texts):
         return quote
     want = "".join(ch for ch in quote if ch not in LOOSE).strip(".,;:…")
-    if course.ANSWER != "proof" or not want:
+    if not proof or not want:
         return None
     for text in texts:
         kept = [i for i, ch in enumerate(text) if ch not in LOOSE]
