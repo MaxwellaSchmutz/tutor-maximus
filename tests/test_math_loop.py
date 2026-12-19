@@ -3,9 +3,13 @@
 The engine is python_tutor.py run a second time for that course, with tutor.demo_provider.DemoProvider as the model.
 """
 import json
+import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 from contextlib import closing
+from pathlib import Path
 
 import httpx
 import pytest
@@ -146,7 +150,7 @@ def test_a_notation_gap_with_a_sound_idea_leads_to_a_notation_drill_graded_by_th
     last = s["history"][-1]
     assert last["observations"] == {NOTATION: {"result": "success", "quote": proof(1)[:40].rstrip(), "reason": "Shown in the submitted work."}}
     assert (last["grader"], last["condition"], last["parser_error"]) == ({NOTATION: "ai_single"}, "independent_unfamiliar", None)
-    assert s["why"]["rule"] == "plan" and s["title"] == "Study plan step 1 · " + NOTATION and s["factors"] == [NOTATION, STRATEGY]
+    assert s["why"]["rule"] == "plan" and s["title"] == "Study plan step 1 · " + NOTATION and s["factors"] == [NOTATION, SKILL, STRATEGY]
     assert rows(eng, "SELECT DISTINCT source,course_id FROM lm_observations") == [("loop_turn", "stubproof")]
     assert rows(eng, "SELECT COUNT(*) FROM lm_observations WHERE grader='deterministic'") == [(0,)]
     with eng.core().connect() as db:
@@ -172,7 +176,7 @@ def test_an_answer_the_model_cannot_grade_is_not_counted(eng, monkeypatch):
         assert "could not be graded" in row["feedback"]
 
 
-def test_a_lesson_is_predict_then_explanation_then_fill_in_twice_then_an_exercise_alone(eng):
+def test_a_lesson_is_predict_then_explanation_then_fill_in_twice_then_a_guided_exercise_and_one_alone(eng):
     c = TestClient(eng.app)
     diagnostic(c, POOR)
     answer(c, proof(1), plan="")
@@ -194,9 +198,27 @@ def test_a_lesson_is_predict_then_explanation_then_fill_in_twice_then_an_exercis
     s = step("close").json()
     assert s["lesson"] is None and s["turn"] == turn and s["kind"] == "practice" and s["prompt"]
     before = rows(eng, "SELECT COUNT(*) FROM lm_observations")
+    counted = "SELECT COUNT(*) FROM lm_observations WHERE condition='independent_unfamiliar'"
+    alone = rows(eng, counted)
     s = answer(c, proof(2), mode="independent")
-    assert s["history"][-1]["condition"] == "independent_unfamiliar" and s["history"][-1]["beside"]["lesson"]["title"] == "Start from equal outputs"
-    assert rows(eng, "SELECT COUNT(*) FROM lm_observations") > before      # the lesson itself added nothing: the exercise after it did
+    # The lesson was written for the step of this exercise, so the answer is kept as guided practice and a fresh exercise follows without a lesson.
+    assert s["history"][-1]["condition"] == "guided" and s["history"][-1]["beside"]["lesson"]["title"] == "Start from equal outputs"
+    assert rows(eng, "SELECT COUNT(*) FROM lm_observations") > before and rows(eng, counted) == alone
+    assert (s["kind"], s["skill_id"], s["lesson"]) == ("independent_check", "stub.notation", None) and "guided" in s["why"]["reason"]
+    s = answer(c, proof(3), mode="independent")
+    assert s["history"][-1]["condition"] == "independent_unfamiliar" and rows(eng, counted) > alone
+    assert python_tutor.after_lesson({"stage": "done"}) is False      # the Python course counts the exercise after its lesson, as before
+
+
+def test_a_lesson_left_before_its_explanation_leaves_the_exercise_counted(eng):
+    c = TestClient(eng.app)
+    diagnostic(c, POOR)
+    answer(c, proof(1), plan="")
+    s = answer(c, "", plan="", skip=True)
+    assert c.post("/lesson", json={"turn": s["turn"], "step": "skip"}).json()["lesson"] is None
+    assert answer(c, proof(2), mode="independent")["history"][-1]["condition"] == "independent_unfamiliar"
+    assert [eng.after_lesson(l) for l in (None, {"stage": "predict"}, {"stage": "check"}, {"stage": "result"}, {"stage": "done", "left": "check"},
+                                          {"stage": "done", "left": "predict"})] == [False, False, True, True, True, False]
 
 
 def test_a_fill_in_that_is_right_the_first_time_ends_the_lesson(eng):
@@ -508,3 +530,67 @@ def test_a_proof_lesson_gets_three_drafts_and_its_blanks_are_plain_underscores(e
     page = c.get("/").text
     assert "preProcess:tex=>tex.replace(/_{3,}/g,'\\\\_\\\\_\\\\_')" in page       # a blank inside a formula is shown as a blank, not as a TeX error
     assert "nothing in the lesson" in proof_prompts.LESSON.lower() and "three plain underscores" in proof_prompts.LESSON
+
+
+def test_a_strategy_or_writing_exercise_is_also_graded_on_the_skill_of_its_topic(eng):
+    c = TestClient(eng.app)
+    diagnostic(c, POOR)
+    s = answer(c, proof(1), plan="")           # the drill is done; plan step 1 is for the writing skill
+    assert s["factors"] == [NOTATION, SKILL, STRATEGY] and calls(eng, "m290_practice")[-1]["topic"] == SKILL
+    assert json.loads(rows(eng, "SELECT body FROM turns ORDER BY turn DESC LIMIT 1")[0][0])["why"]["detail"]["topic"] == "stub.injective"
+    s = answer(c, POOR + " once more", mode="independent")
+    assert calls(eng, "m290_assess")[-1]["factors"] == [NOTATION, SKILL, STRATEGY] and s["history"][-1]["observations"][SKILL]["result"] == "gap"
+    assert "If topic is given" in eng.PRACTICE and "topic" not in python_tutor.PRACTICE
+    why = {"skill_id": "stub.strategy", "kind": "practice", "detail": {}}
+    assert eng.with_topic(why, None, {})["detail"] == {"topic": "stub.injective"} and eng.exercise(eng.with_topic(why, None, {}))[1] == [STRATEGY, SKILL, NOTATION]
+    for same in (dict(why, kind="notation_drill"), dict(why, skill_id="stub.injective"), dict(why, detail={"topic": "stub.notation"})):
+        assert eng.with_topic(same, None, {}) is same
+    first = {"skill_id": python_tutor.SKILL_ID[python_tutor.ALGORITHM], "kind": "practice", "detail": {}}
+    assert python_tutor.with_topic(first, None, {}) is first and python_tutor.exercise(first)[1] == [python_tutor.ALGORITHM, python_tutor.SYNTAX]
+
+
+def test_a_proof_exercise_that_fails_its_check_is_not_given(eng, monkeypatch):
+    no = {"own": "", "ok": False, "issues": ["The claim is false as stated."]}
+    for script, fail, written in (({"m290_practice_check": no}, (), 2), ({}, ("m290_practice_check",), 1), ({"m290_practice": {"task": "Prove it."}}, (), 1)):
+        monkeypatch.setattr(eng, "model", Recording(script, fail))
+        c = TestClient(eng.app)
+        s = diagnostic(c)
+        assert (s["practice_pending"], s["prompt"], s["plan"]["status"]) == (True, "", "ready") and len(calls(eng, "m290_practice")) == written
+        assert rows(eng, "SELECT COUNT(*) FROM prepared") == [(0,)] and c.post("/practice").status_code == 503
+        assert c.post("/answer", json={"turn": 2, "plan": IDEA, "code": PROOF}).status_code == 409
+        monkeypatch.setattr(eng, "model", Recording())
+        s = c.post("/practice").json()
+        assert s["practice_pending"] is False and s["prompt"] and rows(eng, "SELECT COUNT(*) FROM prepared") == [(1,)]
+        assert c.post("/reset", json={"turns": 2}).status_code == 200
+
+
+def test_the_page_of_a_proof_course_names_its_course_and_keeps_its_keys_and_formulas_in_place(eng):
+    page = TestClient(eng.app).get("/").text
+    assert '<body data-loop="stubproof" data-course="Stub proofs">' in page
+    assert 'data-loop="' not in TestClient(python_tutor.app).get("/").text      # the Python page runs on its own text when /course fails
+    assert "if(!document.body.dataset.loop)return null;if(n>=3)throw" in page
+    assert '<button id="fixsend">Check this version</button>' in page and "[el('fixsend')]" in page and "el('fixform').querySelector('button')" not in page
+    assert "keys.setAttribute('role','toolbar')" in page and "b.tabIndex=b.previousSibling?-1:0" in page
+    assert ".mathpage :is(p,li,.preview,.proof,.katex-display){overflow-x:auto;overflow-y:hidden}" in page and "classList.add('mathpage')" in page
+    assert "guided:'it came straight after a lesson on its main step'" in page
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_the_first_line_of_a_past_answer_never_stops_inside_a_formula(tmp_path):
+    from tutor import course_proofs290
+    page = (Path(python_tutor.__file__).parent / "python_tutor.html").read_text(encoding="utf-8")
+    brief = re.search(r"function brief\(text\)\{.*?\n return [^\n]*\}\n", page, re.S).group(0)
+    long = "A" * 85 + " $" + "x+" * 120 + "y$ and the rest"
+    texts = [t[1] for t in course_proofs290.TASKS] + [long, "B" * 80 + " \\(a+b+c+d+e+f\\) and more text after it", "C" * 80 + " $$a+b+c+d+e+f$$ and more text after it", "short $x$"]
+    (tmp_path / "texts.json").write_text(json.dumps(texts), encoding="utf-8")
+    (tmp_path / "run.js").write_text("const fs=require('fs'),texts=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let MATH=true;\n" + brief +
+        "const cut=texts.map(brief);MATH=false;fs.writeFileSync(process.argv[3],JSON.stringify([cut,texts.map(brief)]))", encoding="utf-8")
+    subprocess.run(["node", str(tmp_path / "run.js"), str(tmp_path / "texts.json"), str(tmp_path / "out.json")], check=True, timeout=60)
+    cut, plain = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    for text, shown in zip(texts, cut):
+        body = shown.removesuffix("…")
+        assert text.startswith(body) and body.count("$") % 2 == 0 and body.count("\\(") == body.count("\\)") and 0 < len(body) <= 160, text
+        assert (shown == text) == (len(text) <= 90)
+    assert cut[10] == "A" * 85 + "…" and cut[11].endswith("\\(a+b+c+d+e+f\\)…") and cut[12].endswith("$$a+b+c+d+e+f$$…") and cut[13] == "short $x$"
+    assert sum(len(c) > 91 for c in cut[:10]) >= 5      # the five first-check questions that used to stop inside a formula now run to its end
+    assert plain[:10] == [t[:90].rstrip() + "…" for t in texts[:10]]       # code courses: the plain cut

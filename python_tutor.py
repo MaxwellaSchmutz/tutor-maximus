@@ -244,7 +244,21 @@ def exercise(why):
     focus=LABEL.get(why.get("skill_id")) or ALGORITHM
     drill=kind=="notation_drill"
     title="Study plan step %d"%(why["detail"]["plan_step"]+1) if why.get("rule")=="plan" else TITLES.get(kind,"Practice")
-    return title+" · "+focus,[SYNTAX] if drill else list(dict.fromkeys([focus,ALGORITHM,SYNTAX])),focus,drill
+    topic=LABEL.get((why.get("detail") or {}).get("topic"))     # set by with_topic for a proof exercise on the strategy or the writing
+    return title+" · "+focus,[SYNTAX] if drill else list(dict.fromkeys([focus]+[topic]*bool(topic)+[ALGORITHM,SYNTAX])),focus,drill
+
+def with_topic(why,unit,estimates):
+    """The decision with the mathematical skill its exercise is set in, when the exercise is for the strategy or the writing of a proof.
+
+    Such an exercise still has mathematics in it. Graded on those two skills alone, an error in the mathematics would be
+    booked as a gap in the writing. The topic is a skill of the plan step's unit, else the skill with the most doubt left.
+    """
+    detail=why.get("detail") or {}
+    if COURSE.ANSWER!="proof" or why.get("kind")=="notation_drill" or LABEL.get(why.get("skill_id")) not in (ALGORITHM,SYNTAX) or detail.get("topic"): return why
+    own=[SKILL_ID[f] for f in (unit["skills"] if unit else FACTORS) if f not in (ALGORITHM,SYNTAX)]
+    if not own: return why
+    doubt=lambda s:((estimates.get((s,"overall")) or {}).get("lo") or 0,IDS.index(s))
+    return dict(why,detail=dict(detail,topic=own[0] if unit else min(own,key=doubt)))
 
 def current(rows):
     # The exercise the learner is on now, derived from saved rows only.
@@ -300,6 +314,16 @@ def lesson_view(lesson):
             check=dict(task=body["check"]["task"],starter=body["check"]["starter"]),tries=lesson["tries"])
     if stage=="result": out["solution"]=body["check"]["solution"]
     return out
+
+def after_lesson(lesson):
+    """Whether an exercise is guided practice because of the lesson before it.
+
+    A proof lesson is written after its exercise and teaches the step that exercise turns on, so the answer is not
+    a first unaided one: it is recorded as guided and the selector asks for a fresh exercise without a lesson.
+    A lesson that was left before its explanation was shown taught nothing. A code lesson is not tied to its exercise.
+    """
+    if COURSE.ANSWER!="proof" or not lesson: return False
+    return lesson["stage"] in ("check","result") or lesson["stage"]=="done" and lesson.get("left")!="predict"
 
 def past(c,rows):
     """What is shown beside each released answer: the planner's notes, the lesson before it, later versions, and whether there is a solution."""
@@ -556,6 +580,7 @@ def uncounted_run(rows,row,skill_id):
             ((r.get("observations") or {}).get(LABEL[skill_id]) or {}).get("result") in ("success","gap")
         if counted or (skill_id if i==len(turns)-1 else aimed(turns,i))!=skill_id: break
         n+=1
+        if r.get("condition")=="guided": break      # the exercise of a lesson: what came before the lesson is another run
     return n
 
 def decide(c,rows,row,cur,now,turn):
@@ -806,13 +831,16 @@ def write_exercise():
             now=time.time()
             estimates=learner_model.estimate_all(ledger.observations(c,COURSE_ID),now)
             why=settle(selector.choose(kgraph.graph(c,COURSE_ID),estimates,now),estimates)
-    turn=len(rows)-1
+    turn,step=len(rows)-1,None
+    with db.connect() as c:
+        if why.get("rule")=="plan": step=stored_plan(c,"id=%d"%why["detail"]["plan_id"])["plan"]["steps"][why["detail"]["plan_step"]]
+        unit=next(u for u in UNITS if u["id"]==step["unit"]) if step else None
+        why=with_topic(why,unit,learner_model.estimate_all(ledger.observations(c,COURSE_ID),time.time()) if COURSE.ANSWER=="proof" else {})
     title,factors,focus,drill=exercise(why)
     # After an exam-practice turn the generator is not shown that turn's verdicts, so the exercise cannot hint at them.
     context=dict(focus=focus,observations=None if rows[-1].get("mode")=="exam" else rows[-1].get("observations"),recent=recent(rows,focus),course=[t[0] for t in TASKS],kind=why["kind"])
-    if why.get("rule")=="plan":
-        with db.connect() as c: step=stored_plan(c,"id=%d"%why["detail"]["plan_id"])["plan"]["steps"][why["detail"]["plan_step"]]
-        context["plan_step"]=dict({k:step[k] for k in ("title","goal","practice")},unit=next(u for u in UNITS if u["id"]==step["unit"]))
+    if step: context["plan_step"]=dict({k:step[k] for k in ("title","goal","practice")},unit=unit)
+    if LABEL.get((why.get("detail") or {}).get("topic")): context["topic"]=LABEL[why["detail"]["topic"]]
     if drill:
         tag=(why.get("detail") or {}).get("tag") or "other"
         context.update(tag=tag,construct=COURSE.CONSTRUCT.get(tag,COURSE.CONSTRUCT["other"]))
@@ -832,7 +860,8 @@ def write_exercise():
 def home():
     if COURSE_ID=="python": return FileResponse(ROOT/"python_tutor.html")
     # One page for every course. Its fixed text is the Python course's; the course name is put in here and the page asks /course for the rest.
-    return HTMLResponse((ROOT/"python_tutor.html").read_text(encoding="utf-8").replace("Python programming",html.escape(SPEC.title)))
+    return HTMLResponse((ROOT/"python_tutor.html").read_text(encoding="utf-8").replace("Python programming",html.escape(SPEC.title))
+        .replace("<body ","<body data-loop=\"%s\" "%html.escape(COURSE_ID),1))
 
 @app.get("/course")
 def course():
@@ -954,9 +983,11 @@ def answer(a:Answer):
     mode="independent" if asked else a.mode
     save_draft(a.turn,plan=a.plan,code=a.code,assisted=a.assisted,mode=mode)
     # A diagnostic answer is only saved. It is graded in the background, and no grade is released before all ten are in.
-    marks,made=dict(ungraded=True,observations={},feedback="",parser_error=None),{}
+    marks,made,taught=dict(ungraded=True,observations={},feedback="",parser_error=None),{},False
     if not asked:
-        with core().connect() as c: made=linked(c,"prepared",load(c)).get(a.turn) or {}
+        with core().connect() as c:
+            saved=load(c)
+            made,taught=linked(c,"prepared",saved).get(a.turn) or {},after_lesson(linked(c,"lessons",saved).get(a.turn))
         try: marks=assess(s["prompt"],s["factors"],a.plan,a.code,skipped=a.skip,drill=(s["why"].get("detail") or {}) if s["kind"]=="notation_drill" else None,reference=made.get("solution"))
         except FAILED as e:raise HTTPException(503,"Review unavailable. Your answers are still in the editor. Retry.") from e
     now=time.time()
@@ -968,7 +999,7 @@ def answer(a:Answer):
             if len(rows)!=a.turn or rows and rows[-1].get("created")!=s["history"][-1].get("created"): raise sqlite3.IntegrityError()
             hinted=c.execute("SELECT 1 FROM hints WHERE turn=?",(a.turn,)).fetchone() is not None
             repeat=made.get("repeats") or any(same(r.get("problem") or "",s["prompt"]) or same(r.get("code") or "",a.code) for r in rows)
-            condition="homework" if mode=="homework" else "assisted" if a.assisted or hinted else "independent_repeat" if repeat else "independent_unfamiliar"
+            condition="homework" if mode=="homework" else "assisted" if a.assisted or hinted else "guided" if taught else "independent_repeat" if repeat else "independent_unfamiliar"
             row=dict(problem=s["prompt"],plan=a.plan,code=a.code,assisted=a.assisted or hinted,created=now,task_id=s["task_id"],kind=s["kind"],mode=mode,
                 condition=condition,hinted=hinted,skipped=a.skip,confidence=None if a.skip else a.confidence,practice=None,**marks)
             if asked:
@@ -1034,7 +1065,7 @@ def lesson_step(l:LessonStep):
         if not l.text.strip(): raise HTTPException(422,"Fill in the blanks first.")
         try: mark=teach.grade(model.thorough(),lesson["content"]["check"],l.text,**OWN)
         except FAILED as e:raise HTTPException(503,"Review unavailable. Your work is still in the editor. Retry.") from e
-    else: change=dict(stage="done",skipped=l.step=="skip")
+    else: change=dict(stage="done",skipped=l.step=="skip",left=seen)     # left: the stage it was closed or skipped at
     with db.transaction() as c:
         lesson=open_lesson(c)
         if lesson["stage"]!=seen: raise HTTPException(409,"The lesson has moved on. Reload to resume.")

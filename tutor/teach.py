@@ -1,7 +1,8 @@
 """The Python tutor's teaching agent: short lessons, and exercises that are checked before use.
 
 A lesson is predict, explain, worked example, fill in the missing part. It is never evidence:
-the unaided exercise after it is. The model writes the text; this module checks its shape and
+the unaided exercise after it is. A proof lesson is written for the step its exercise turns on,
+so there that exercise is guided practice and the one after it is the evidence (python_tutor.after_lesson). The model writes the text; this module checks its shape and
 has a second call check its content. python_tutor.py decides when a lesson is given, stores it
 and holds the answers back.
 """
@@ -111,8 +112,10 @@ def grade(ai, check, answer, course=None):
 def exercise(ai, prompt, context, skill_id, label, course=None):
     """{task, solution, repeats}. The solution is None when no version of it passed, and is then neither shown nor graded against.
 
-    repeats: the task is still an earlier one in other words, so an answer to it is no new evidence. The check is optional:
-    when it fails or makes no sense, the exercise is used as it is, without its solution.
+    repeats: the task is still an earlier one in other words, so an answer to it is no new evidence. With a parser the
+    model check is optional: when it fails or makes no sense, the exercise is used as it is, without its solution.
+    A proof has no parser, so the model check is its only gate: an exercise without a solution, one that was not
+    checked, or one whose last draft was rejected is not used, and ValueError or AIUnavailable is raised instead.
     """
     course = _course(course)
     static, purpose = course.STATIC, course.PURPOSE + "_practice"
@@ -121,6 +124,8 @@ def exercise(ai, prompt, context, skill_id, label, course=None):
     for last in (False, True):
         task = _text(out["task"], 6000)
         if "solution" not in out:
+            if not static:
+                raise ValueError("exercise without a solution")
             return dict(task=task, solution=None, repeats=False)
         facts, repeats = static.facts(out["solution"]) if static else None, False
         if not static and not (isinstance(out["solution"], str) and out["solution"].strip()):
@@ -137,7 +142,11 @@ def exercise(ai, prompt, context, skill_id, label, course=None):
                     task=task, reference=out["solution"], target_skill=label, recent_problems=context.get("recent")))
                 issues, repeats = _issues(said), said.get("repeats") is True
             except (AIUnavailable, KeyError, ValueError, TypeError, AttributeError):
+                if not static:
+                    raise
                 return dict(task=task, solution=None, repeats=False)
+        if last and issues and not static:
+            raise ValueError("no draft of the exercise passed its check")
         if last or not issues and not repeats:
             return dict(task=task, solution=None if issues else out["solution"].strip(), repeats=repeats)
         if repeats:

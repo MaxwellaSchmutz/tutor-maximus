@@ -97,7 +97,7 @@ flowchart LR
     Z -.-> A
 ```
 
-- Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database, plus the Math 290 lesson course; space `python` is the Python course service. `config.courses_of(account)` lists the lesson courses of an account. A session row stores the account name; a row without one is signed out.
+- Accounts (`config.accounts()`): name, password, space. Space `workspace` is the workspace and its database, plus the Math 290 lesson course; space `python` is the Python course service. `config.courses_of(account)` lists the lesson courses of an account; that list decides `/python/`, `/course/<id>/` and the course cards. A session row stores the account name; a row without one is signed out.
 - A `python` session gets 403 on the workspace API (`/api/*` except `/api/home`, `/api/me`, `/api/logout`; `/v1/*`; `/assessment-imports*`). A `workspace` session gets 403 on `/python/*`, and a session whose account lacks a course gets 403 on `/course/<id>/*`. Without a session both give 303 to `/` for a page and 401 otherwise.
 - Gateway: `/python/{path}` is forwarded to `PYTHON_TUTOR_URL` and `/course/proofs290/{path}` to `MATH_LOOP_URL`, with method, query, body, Host and Origin kept. Any other `/course/<id>` is 404. Only proxied HTML may run inline script; every other page keeps `script-src 'self'`.
 - With `TUTOR_GATEWAY=1` a course service answers only requests carrying `X-Tutor-Gateway` and sends the rest to `/`. With `TUTOR_GATEWAY_KEY` set on both services the header must carry that value. `/health` stays open for the container check and returns no learner data.
@@ -142,6 +142,9 @@ The plan orders practice only. Syntax drills, unaided rechecks and due reviews s
 - No parser. Every skill, notation included, is graded by one model call; the only check in code is that the quote is the learner's own text. Nothing verifies a proof mechanically.
 - Prompts come from `tutor/proof_prompts.py`, purposes are `m290_*`, ledger source `loop_turn`, rubric `proofs290-1`.
 - Its database is `proofs290_loop.sqlite3` (`TUTOR_COURSE_DB`). `PYTHON_TUTOR_DB` is not read, and the names of the workspace and Python files are refused at start.
+- An exercise that fails its check on both drafts, or cannot be checked, is not given: the next exercise stays pending and is written again on request. (The Python course has a parser in front of that check and still gives such an exercise, without its solution.)
+- The lesson is written after its exercise, for the step that exercise turns on. The answer to that exercise is recorded as `guided` and does not count; the selector then sets a fresh exercise without a lesson, which does.
+- An exercise for Proof strategy or Notation and proof writing is also graded on the skill of its topic (the first mathematical skill of the plan step's unit, else the least certain one), so a mathematical error is not booked as a writing gap.
 - The page (`GET /course` tells it which course) shows a plain box with a symbol row and a KaTeX preview in place of the code editor, and no Format button. `/format` returns `code: null`.
 
 ## Proof tutor additions

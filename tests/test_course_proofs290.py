@@ -52,6 +52,7 @@ def test_tasks_and_references():
     idea, form = course.FACTORS.index(course.IDEA), course.FACTORS.index(course.FORM)
     titles = [t[0] for t in course.TASKS]
     assert len(set(titles)) == 10
+    assert not any(word in title.lower() for title in titles for word in ("matters", "fails", "false", "true"))      # a title names the topic, never the answer
     for n, ((title, prompt, indices), reference) in enumerate(zip(course.TASKS, course.REFERENCE)):
         assert title and len(prompt) > 80 and isinstance(indices, list)
         assert len(set(indices)) == len(indices) and all(0 <= i < len(course.FACTORS) for i in indices)
@@ -74,6 +75,9 @@ def test_units():
         assert set(unit) == {"id", "title", "topics", "skills"} and unit["title"] and unit["topics"]
         assert unit["skills"] and all(s in course.FACTORS for s in unit["skills"])
     assert {s for u in course.UNITS for s in u["skills"]} == set(course.FACTORS)
+    # A unit lists a skill only when its topics hold it: counting is in the finite-sets unit alone.
+    assert [u["id"] for u in course.UNITS if "Finite sets and counting" in u["skills"]] == ["fin"]
+    assert all(set(u["skills"]) - {course.IDEA, course.FORM} for u in course.UNITS)       # each unit has a mathematical skill of its own
 
 
 def test_words_symbols_rubric():

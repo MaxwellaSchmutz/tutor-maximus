@@ -47,6 +47,8 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding
 .symbols{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 6px}.symbols button{min-height:34px;min-width:36px;padding:2px 8px;font-size:16px;font-weight:400}
 .preview,.proof{white-space:pre-wrap;overflow-wrap:anywhere;border-radius:var(--r-m);padding:10px 14px;margin:8px 0}.preview{border:1px dashed var(--edge);min-height:46px}.proof{background:var(--well);border:1px solid var(--line)}
 .preview:empty::before{content:"What you type is shown here as it will be read.";color:var(--muted)}
+/* A formula does not wrap. One wider than the screen scrolls inside its own paragraph or box, not the page. */
+.mathpage :is(p,li,.preview,.proof,.katex-display){overflow-x:auto;overflow-y:hidden}.mathpage .katex-display{margin:.6em 0;padding:2px 0}
 @media(max-width:600px){main,.head{padding-left:14px;padding-right:14px}.card{padding:18px 16px}#drawer{padding:0 16px 32px}#drawer>.top{flex-wrap:wrap}.tag{width:78px}.steps{font-size:13px}}
 </style>
 <body data-course="Python programming">
@@ -62,7 +64,7 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding
 
 <section id="review" class="narrow" hidden><div class="card"><h2 id="verdict"></h2><div id="feedback"></div>
 <div class="row"><button id="next" type="button">Next</button><button id="prepare" type="button" hidden>Prepare my next exercise</button><button id="fix" type="button" class="quiet">Fix my answer</button><button id="solve" type="button" class="quiet">Show a worked solution</button></div><p id="nextnote" role="status" class="small"></p><p id="solvenote" role="status" class="small"></p><div id="solution" class="code"></div></div>
-<form id="fixform" class="card" hidden><h2>Fix it</h2><p class="muted">Change your answer and have it looked at again. This is for learning; it does not count either way.</p><label for="fixplan">Your idea</label><textarea id="fixplan"></textarea><label for="fixcode">Your Python</label><div class="ide short"><textarea id="fixcode" spellcheck="false"></textarea></div><div class="row"><button>Check this version</button><span id="fixstatus" role="status"></span></div></form><div id="versions"></div></section>
+<form id="fixform" class="card" hidden><h2>Fix it</h2><p class="muted">Change your answer and have it looked at again. This is for learning; it does not count either way.</p><label for="fixplan">Your idea</label><textarea id="fixplan"></textarea><label for="fixcode">Your Python</label><div class="ide short"><textarea id="fixcode" spellcheck="false"></textarea></div><div class="row"><button id="fixsend">Check this version</button><span id="fixstatus" role="status"></span></div></form><div id="versions"></div></section>
 
 <section id="lesson" class="narrow" hidden><ol class="steps"><li>Predict</li><li>See how it works</li><li>Fill in the blanks</li><li>Try one alone</li></ol><div class="card prose"><h2 id="lessontitle"></h2><div id="lessonbody"></div></div>
 <form id="predict" class="card"><h2>What do you think?</h2><div id="question" class="prose"></div><p class="small" id="guessnote">Your best guess and why. A wrong guess still helps you remember the answer.</p><textarea id="guess" aria-labelledby="question" aria-describedby="guessnote"></textarea><div class="row"><button>See how it works</button></div></form>
@@ -91,6 +93,9 @@ function rich(parent,text,tag='p'){for(const part of String(text||'').split(/(``
 function fact(parent,name,text){let p=line(parent,' '+text);let b=document.createElement('b');b.textContent=name+':';p.prepend(b)}
 function listing(parent,code){if(!code)return;if(MATH)line(parent,code,'div','proof');else if(window.Editor)Editor.show(parent,code);else line(parent,code,'pre')}
 function idea(parent,text){line(parent,text,MATH?'div':'pre',MATH?'proof':'')}
+// The start of a problem for a list. In mathematics the cut is moved to the end of the formula it would fall in, or to before it.
+function brief(text){if(text.length<=90)return text;let n=90;if(MATH){let open=-1,m,re=/\$\$?|\\[()[\]]/g;while((m=re.exec(text))&&(m.index<90||open>=0)){if(open<0)open=m.index;else{let end=re.lastIndex;if(end>90){n=end<=160?end:open||90;open=-1;break}open=-1}}if(open>=0)n=open||90}
+ return text.slice(0,n).trimEnd()+(n<text.length?'…':'')}
 function day(t){return new Date(t*1000).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}
 // Without the editor script the plain textarea still works. Mathematics is always typed in the plain textarea.
 function editorOn(id,label,onCursor,onFormat){if(MATH)return {load:t=>{el(id).value=t;preview(id)},replace:t=>{el(id).value=t;preview(id)},focus:()=>el(id).focus()};
@@ -105,12 +110,15 @@ const BOXES=['code','fixcode','fillcode'],TEX={delimiters:[{left:'$$',right:'$$'
  preProcess:tex=>tex.replace(/_{3,}/g,'\\_\\_\\_')};     // a blank of a fill-in inside a formula: as typed it is not valid TeX
 function typeset(node){if(window.renderMathInElement)try{renderMathInElement(node,TEX)}catch(e){}}
 function preview(id){let box=el(id+'view');if(!box)return;box.textContent=el(id).value;typeset(box)}
-function mathBoxes(){document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'katex/katex.min.css'}));
+function mathBoxes(){document.body.classList.add('mathpage');document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'katex/katex.min.css'}));
  const load=(src,then)=>document.head.append(Object.assign(document.createElement('script'),{src,onload:then}));
  load('katex/katex.min.js',()=>load('katex/auto-render.min.js',()=>{typeset(document.body);BOXES.forEach(preview)}));
  for(let id of BOXES){let box=el(id),frame=box.closest('.ide'),keys=document.createElement('div'),view=document.createElement('div'),wait;frame.classList.add('math');for(let b of frame.querySelectorAll('.bar'))b.hidden=true;box.spellcheck=true;
-  keys.className='symbols raw';keys.setAttribute('role','group');keys.setAttribute('aria-label','Insert a symbol');
-  for(let [shown,put] of course.symbols){let b=line(keys,shown,'button','quiet');b.type='button';b.title=put.trim();b.onclick=()=>{box.focus();box.setRangeText(put,box.selectionStart,box.selectionEnd,'end');box.dispatchEvent(new Event('input',{bubbles:true}))}}
+  keys.className='symbols raw';keys.setAttribute('role','toolbar');keys.setAttribute('aria-label','Insert a symbol. Arrow keys move between the symbols.');
+  // One tab stop for the whole row, so Tab goes from the box before it to the box after it.
+  keys.onkeydown=e=>{let all=[...keys.children],to={ArrowRight:1,ArrowLeft:-1,Home:-all.length,End:all.length}[e.key];if(!to)return;e.preventDefault();
+   let i=Math.min(all.length-1,Math.max(0,all.indexOf(document.activeElement)+to));all.forEach((b,k)=>b.tabIndex=k===i?0:-1);all[i].focus()};
+  for(let [shown,put] of course.symbols){let b=line(keys,shown,'button','quiet');b.type='button';b.tabIndex=b.previousSibling?-1:0;b.title=put.trim();b.onclick=()=>{box.focus();box.setRangeText(put,box.selectionStart,box.selectionEnd,'end');box.dispatchEvent(new Event('input',{bubbles:true}))}}
   let note=document.createElement('p');note.className='small raw';note.textContent='Type mathematics between $ signs, for example $f(a)=f(b)$.';frame.before(note,keys);
   view.className='preview';view.id=id+'view';view.setAttribute('aria-label','How it reads');frame.after(view);box.addEventListener('input',()=>{clearTimeout(wait);wait=setTimeout(()=>preview(id),150)})}
  // Everything the tutor writes is typeset when it is put on the page. Quotes of the learner's own text stay as typed.
@@ -187,7 +195,7 @@ function skillCard(s){let box=el('skillcard');box.replaceChildren();line(box,'Wh
  if(s.calibration){line(box,'How well you judge yourself','h3');for(let c of s.calibration)line(box,'When you said '+({guessing:'guessing',unsure:'unsure',fairly:'fairly sure',certain:'certain'})[c.confidence]+': '+c.right+' of '+c.answers+' right.')}
  if(s.sealed)line(box,'Exam practice: these estimates and the next exercise do not use your last attempt until you submit the next one.','p','small');
  line(box,(MATH?'Observed independent success (AI-graded; help is self-reported or recorded from hints). ':'Observed independent success (AI-graded except syntax; help is self-reported or recorded from hints). ')+s.disclaimer+'.','p','small')}
-function pastCard(s){let box=el('pastcard');box.replaceChildren();if(!s.history.length)line(box,'Nothing yet.');for(let r of [...s.history].reverse()){let d=line(box,'','details','skill');line(d,(r.turn+1)+'. '+r.problem.slice(0,90)+(r.problem.length>90?'…':''),'summary');
+function pastCard(s){let box=el('pastcard');box.replaceChildren();if(!s.history.length)line(box,'Nothing yet.');for(let r of [...s.history].reverse()){let d=line(box,'','details','skill');line(d,(r.turn+1)+'. '+brief(r.problem),'summary');
  d.ontoggle=()=>{if(d.dataset.full)return;d.dataset.full=1;rich(d,r.problem);if(r.plan){line(d,'Your idea','div','label');idea(d,r.plan)}if(r.code){line(d,SHORT,'div','label');listing(line(d,'','div','code'),r.code)}judged(d,r);
   for(let v of r.beside?.revisions||[])version(d,v);let l=r.beside?.lesson;if(l){let x=line(d,'','details');line(x,'The lesson before it: '+l.title,'summary');explained(x,l);line(x,'Fill in the blanks, completed','div','label');rich(x,l.check.task);listing(line(x,'','div','code'),l.check.solution)}}}}
 function openDrawer(id){for(let x of ['plancard','skillcard','pastcard'])el(x).hidden=x!==id;for(let b of document.querySelectorAll('.tab'))b.setAttribute('aria-pressed',b.dataset.tab===id);if(!el('drawer').open)el('drawer').showModal();document.querySelector('.tab[data-tab='+id+']').focus();el('drawer').scrollTop=0}
@@ -201,7 +209,7 @@ function judged(box,r){if(r.withheld){line(box,'Exam practice: feedback on this 
  rich(box,r.feedback);if(r.skipped)return;for(let d of r.diagnosis||[])if(d.code!=='none')line(box,d.text,'p','muted');
  for(let [f,o] of Object.entries(r.observations)){let row=line(box,'','div','mark');line(row,WORD[o.result],'span','tag '+o.result);let d=line(row,'','div');line(d,f,'b');quoted(d,o.quote);rich(d,o.reason==='evidence quote not found'?'The grader could not point to a line of yours, so this is not counted.':o.reason)}
  let notes=r.beside?.notes||[];if(notes.length)line(box,'A closer look','h3');for(let n of notes){let d=line(line(box,'','div','mark'),'','div');quoted(d,n.quote);rich(d,n.what);line(d,'Likely cause: '+n.likely_cause,'p','small')}
- if(r.condition&&Object.values(r.observations).some(o=>o.result!=='unknown'))line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
+ if(r.condition&&Object.values(r.observations).some(o=>o.result!=='unknown'))line(box,r.condition==='independent_unfamiliar'?'You did this alone, so it counts towards your progress.':'Not counted towards your progress ('+({assisted:'you had help',guided:'it came straight after a lesson on its main step',homework:'homework',independent_repeat:'a repeat'})[r.condition]+').','p','small');
  if(['fairly','certain'].includes(r.confidence)&&Object.values(r.observations).some(o=>o.result==='gap'))line(box,'You were sure of this one, so it is worth a second look: something you trust may not be quite right.','p','small')}
 function version(box,v){let d=line(box,'','div','card');line(d,'Your new version','h3');if(v.plan)idea(d,v.plan);listing(line(d,'','div','code'),v.code);judged(d,v)}
 function reviewScreen(){let s=state,r=last(),seen=Object.entries(r.observations||{}),gaps=seen.filter(([,o])=>o.result==='gap').map(([f])=>f),tried=r.beside?.revisions||[];
@@ -216,7 +224,7 @@ function nextStep(){let s=state,ready=!s.practice_pending;el('next').hidden=!rea
 function openFix(){if(!el('fixform').hidden)return;let r=last(),v=r.beside.revisions.at(-1)||r,plan=typed('fixplan')||v.plan,code=typed('fixcode')||v.code;el('fixform').hidden=false;el('fixplan').value=plan;loading=true;fixer.load(code);loading=false}
 el('fix').onclick=()=>{openFix();el('fixform').scrollIntoView();fixer.focus()};
 // The learner may have gone on to the next screen while this version was being looked at; that screen is then left alone.
-el('fixform').onsubmit=async e=>{e.preventDefault();let turn=last().turn,here=false;await busy(el('fixstatus'),'Looking at your new version…',[el('fixform').querySelector('button')],async()=>{let s=await send('revise',{turn,plan:el('fixplan').value,code:el('fixcode').value});here=screen()==='review'&&last().turn===turn;
+el('fixform').onsubmit=async e=>{e.preventDefault();let turn=last().turn,here=false;await busy(el('fixstatus'),'Looking at your new version…',[el('fixsend')],async()=>{let s=await send('revise',{turn,plan:el('fixplan').value,code:el('fixcode').value});here=screen()==='review'&&last().turn===turn;
  if(here){sent('fixplan','fixcode');show(s)}else if(s.turn===state.turn){state.history=s.history;pastCard(s)}});if(here)el('versions').scrollIntoView()};
 el('solve').onclick=()=>busy(el('solvenote'),'Opening…',[el('solve')],async()=>{let r=await fetch('solution?turn='+last().turn),s=await r.json();if(!r.ok)throw Error(s.detail);el('solution').replaceChildren();line(el('solution'),'One way to do it. Compare it with yours line by line; a different approach can be just as right.','p','small');listing(el('solution'),s.solution)});
 el('next').onclick=()=>{localStorage.setItem(READ,last().created);show(state)};
@@ -232,7 +240,7 @@ function lessonScreen(){let l=state.lesson,box=el('lessonbody'),begun=l.stage!==
  line(box,'The question','h3');rich(box,l.question);if(l.prediction)fact(box,'You said',l.prediction);line(box,'Answer','h3');rich(box,l.answer);line(box,'How it works','h3');explained(box,l);
  el('filltask').replaceChildren();rich(el('filltask'),l.check.task);filler.load(typed('fillcode')||l.tries.at(-1)?.code||l.check.starter);
  let tries=el('tries');tries.replaceChildren();for(let t of l.tries){let row=line(tries,'','div','mark');line(row,t.result==='success'?'right':'not yet','span','tag '+t.result);let d=line(row,'','div');rich(d,t.feedback);if(t.missing&&t.result!=='success')rich(d,'Still needed: '+t.missing)}
- if(over){if(l.tries.at(-1)?.result!=='success'){line(tries,'One way to complete it','div','label');listing(line(tries,'','div','code'),l.solution)}line(tries,'Now use the same idea on a new problem, without help. That one counts.')}
+ if(over){if(l.tries.at(-1)?.result!=='success'){line(tries,'One way to complete it','div','label');listing(line(tries,'','div','code'),l.solution)}line(tries,MATH?'Now use the same idea on a new problem, without help. The lesson was written for its main step, so it is practice; the exercise after it counts.':'Now use the same idea on a new problem, without help. That one counts.')}
  el('fill').querySelector('.row').hidden=over}
 const step=(name,text,note)=>busy(el('lessonstatus'),note,[...document.querySelectorAll('#lesson button')],async()=>{let s=await send('lesson',{turn:state.turn,step:name,text});sent('guess','fillcode');show(s)});
 el('predict').onsubmit=async e=>{e.preventDefault();if(await step('predict',el('guess').value,''))el('lesson').scrollIntoView()};
@@ -261,5 +269,7 @@ async function submit(skip){if(!state||el('send').disabled)return;let key=draftK
 el('attempt').onsubmit=e=>{e.preventDefault();submit(false)};
 el('attempt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat){e.preventDefault();e.stopPropagation();submit(false)}},true);
 el('skip').onclick=()=>{if(!(el('plan').value+el('code').value).trim()||confirm('Leave this question? What you wrote is saved but will not be graded.'))submit(true)};
-Promise.all([fetch('course').then(r=>r.ok?r.json():null).catch(()=>null),getState()]).then(([c,s])=>{setup(c);show(s)}).catch(()=>el('phase').textContent='Could not open the session. Refresh to retry.');
+// The Python course runs on the page's own text, so a failed reply changes nothing there. Another course's page (data-loop) needs the reply: three tries, then the error below.
+async function getCourse(){for(let n=1;;n++){try{let r=await fetch('course');if(r.ok)return await r.json()}catch(e){}if(!document.body.dataset.loop)return null;if(n>=3)throw Error('no course');await new Promise(done=>setTimeout(done,1500))}}
+Promise.all([getCourse(),getState()]).then(([c,s])=>{setup(c);show(s)}).catch(()=>el('phase').textContent='Could not open the session. Refresh to retry.');
 </script></html>
